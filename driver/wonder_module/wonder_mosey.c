@@ -16,6 +16,7 @@
 #include <linux/etherdevice.h>
 #include <linux/netdevice.h>
 #include <linux/skbuff.h>
+#include <linux/delay.h>
 #include <linux/if_arp.h>
 #include <net/cfg80211.h>
 #include <net/rtnetlink.h>
@@ -43,6 +44,7 @@ struct wonder_mosey_priv {
 	struct wiphy *wiphy;
 	u8 dev_addr[ETH_ALEN];
 	struct cfg80211_chan_def current_chandef;
+	bool unloading;		/* protected by rtnl */
 };
 
 struct wonder_netdev_priv {
@@ -50,7 +52,6 @@ struct wonder_netdev_priv {
 };
 
 static struct wiphy *global_wiphy;
-static struct net_device *global_dev;
 
 /* -------------------------------------------------------------------------
  * Channel and Rate Definitions
@@ -157,7 +158,7 @@ static void wonder_setup(struct net_device *dev)
 	dev->header_ops = NULL;
 	dev->flags = IFF_NOARP;
 	dev->netdev_ops = &wonder_netdev_ops;
-	dev->needs_free_netdev = false;
+	dev->needs_free_netdev = true;
 }
 
 /* -------------------------------------------------------------------------
@@ -239,6 +240,14 @@ static struct wireless_dev *wonder_add_virtual_intf(struct wiphy *wiphy,
 	struct wonder_mosey_priv *priv = wiphy_priv(wiphy);
 	int ret;
 
+	/*
+	 * cfg80211 calls add/del_virtual_intf with rtnl_lock held, so these must
+	 * use register_netdevice()/unregister_netdevice(). The _netdev() forms
+	 * take rtnl_lock again and deadlock.
+	 */
+	if (priv->unloading)
+		return ERR_PTR(-ENODEV);
+
 	dev = alloc_netdev(sizeof(struct wonder_netdev_priv), name,
 			   name_assign_type, wonder_setup);
 	if (!dev)
@@ -259,7 +268,7 @@ static struct wireless_dev *wonder_add_virtual_intf(struct wiphy *wiphy,
 		dev->type = ARPHRD_ETHER;
 	}
 
-	ret = register_netdev(dev);
+	ret = register_netdevice(dev);
 	if (ret) {
 		free_netdev(dev);
 		return ERR_PTR(ret);
@@ -271,9 +280,8 @@ static struct wireless_dev *wonder_add_virtual_intf(struct wiphy *wiphy,
 static int wonder_del_virtual_intf(struct wiphy *wiphy, struct wireless_dev *wdev)
 {
 	if (wdev && wdev->netdev) {
-		struct net_device *dev = wdev->netdev;
-		unregister_netdev(dev);
-		free_netdev(dev);
+		/* freed at rtnl_unlock() through needs_free_netdev */
+		unregister_netdevice(wdev->netdev);
 	}
 	return 0;
 }
@@ -399,7 +407,6 @@ static int __init wonder_mosey_init(void)
 	}
 
 	global_wiphy = wiphy;
-	global_dev = dev;
 
 	pr_info(DRV_NAME ": registered successfully (wiphy %s/idx %d, iface %s, MAC %pM)\n",
 		wiphy_name(wiphy), phy_index, dev->name, priv->dev_addr);
@@ -407,18 +414,46 @@ static int __init wonder_mosey_init(void)
 	return 0;
 }
 
+/*
+ * Unregistering a netdev finishes in netdev_run_todo(), after rtnl_lock has
+ * been dropped, and still reads dev->netdev_ops, which lives in this module.
+ * A delete requested just before unload may still be in that stage, so wait for
+ * it, as rtnl_link_unregister() does for link drivers.
+ */
+static void wonder_wait_unregistered(struct net *net)
+{
+	unsigned int pending;
+
+	for (;;) {
+		rtnl_lock();
+		pending = net->dev_unreg_count;
+		rtnl_unlock();
+		if (!pending)
+			return;
+		msleep(10);
+	}
+}
+
 static void __exit wonder_mosey_exit(void)
 {
-	if (global_dev) {
-		unregister_netdev(global_dev);
-		free_netdev(global_dev);
-		global_dev = NULL;
-	}
-	if (global_wiphy) {
-		wiphy_unregister(global_wiphy);
-		wiphy_free(global_wiphy);
-		global_wiphy = NULL;
-	}
+	struct wonder_mosey_priv *priv = wiphy_priv(global_wiphy);
+	struct wireless_dev *wdev, *tmp;
+
+	/*
+	 * mosey_server deletes wonder0 and creates it again, so remove whatever
+	 * interfaces exist now, not only the one made at load. wiphy_unregister()
+	 * sleeps until all of them are down and expects none to be left.
+	 */
+	rtnl_lock();
+	priv->unloading = true;
+	list_for_each_entry_safe(wdev, tmp, &global_wiphy->wdev_list, list)
+		if (wdev->netdev)
+			unregister_netdevice(wdev->netdev);
+	rtnl_unlock();
+	wonder_wait_unregistered(wiphy_net(global_wiphy));
+
+	wiphy_unregister(global_wiphy);
+	wiphy_free(global_wiphy);
 	pr_info(DRV_NAME ": unloaded successfully\n");
 }
 

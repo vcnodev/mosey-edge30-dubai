@@ -51,7 +51,7 @@ sharing.
 |---|---|
 | [`REPRODUCING.md`](REPRODUCING.md) | **How this was done, step by step, for trying other devices** |
 | `driver/wlan_tx/` | Build environment and patch scripts for `wlan.ko` |
-| `driver/wonder_module/` | Virtual PHY source (read the warning in `REPRODUCING.md`) |
+| `driver/wonder_module/` | Virtual PHY source, build script and lifecycle test |
 | `bridge/` | Userspace bridge and run script |
 | `tools/` | Radio test and capture tools, symbol extraction |
 | `module/` | The `service.sh` and `sepolicy.rule` used on this phone |
@@ -67,8 +67,9 @@ Get them from their original sources.
 - After one iPhone → Edge 30 transfer, with the bridge still running, `system_server` ran out of
   Java heap three times (`NetworkStatsService`, `NetlinkMonitor`). A flood of
   `SkDestroyListener ... ENOBUFS` events preceded it. **The cause is unknown.**
-- `driver/wonder_module/wonder_mosey.c` is older than the binary that was actually used and can
-  deadlock.
+- The transfers above used an earlier build of `wonder_mosey.ko`. The current source also fixes two
+  unload bugs; it passed the lifecycle test and ran with `mosey_server`, but no transfer has been
+  repeated with it.
 - Wi-Fi auto-connect has to be turned off by hand before running.
 - Larger Edge 30 → iPhone transfers are untested.
 - Not tested: reliability over repeated runs, battery use, regulatory behaviour on other channels.

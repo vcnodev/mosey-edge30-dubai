@@ -185,8 +185,9 @@ Check: `listen mon0 10` shows AWDL frames while `montx_inject` is sending.
    [mosey-extended](https://github.com/thelok1s/mosey-extended). Install its module, then use this
    repo's `module/service.sh` and `module/sepolicy.rule`. The module ID assumed by
    `run_bridge.sh` is `mosey-edge30`.
-2. Provide `wonder0`. `run_bridge.sh` loads
-   `/data/adb/modules/mosey-edge30/system/vendor/lib/modules/wonder_mosey.ko`, built for your kernel.
+2. Provide `wonder0`. Build `wonder_mosey.ko` for your kernel (below) and put it where
+   `run_bridge.sh` loads it:
+   `/data/adb/modules/mosey-edge30/system/vendor/lib/modules/wonder_mosey.ko`.
 3. Open Quick Share, then *(root)*:
    ```bash
    am start-service -n com.google.android.mosey/.ExternalSharingService -a com.google.android.nearby.SHARING_PROVIDER
@@ -204,14 +205,37 @@ Notes:
   Do not rewrite or delete Play services' `phenotype.db` files.
 - If a Play Store update replaces the app, the bundled version may need restoring.
 
-> **Warning about `driver/wonder_module/wonder_mosey.c`.** The source here is older than the
-> binary used in testing. It calls `register_netdev()`/`unregister_netdev()` from `cfg80211`
-> callbacks that already hold `rtnl_lock`, which **deadlocks** when `mosey_server` recreates
-> `wonder0`. Fix before building: use `register_netdevice()`/`unregister_netdevice()` in
-> `wonder_add_virtual_intf`/`wonder_del_virtual_intf`, set `needs_free_netdev` so the device is
-> freed exactly once, and keep the module-exit path from freeing an already deleted interface.
-> That fix has not been rewritten or tested here. Its build scripts also have not been re-run
-> since the folder layout changed.
+### Building and testing `wonder_mosey.ko`
+
+It needs the same `device/` files and kernel clone as stage 3, but its own builder image (Clang 14,
+which is what this module was built and tested with on this kernel):
+
+```bash
+docker build -t wonder-builder driver/wonder_module
+bash driver/wonder_module/build_module.sh      # -> driver/wonder_module/out/wonder_mosey.ko
+```
+
+Test loading, interface re-creation and unloading before relying on it. **A broken module can hang
+or panic the phone here**, so save your work first. The test stops `mosey_server` and leaves the
+module unloaded; reboot afterwards.
+
+```bash
+$CC -static -O2 -o out/wonder_if driver/wonder_module/wonder_if.c     # CC as in "Before you start"
+adb shell mkdir -p /data/local/tmp/wm
+adb push out/wonder_if driver/wonder_module/lifecycle_test.sh driver/wonder_module/out/wonder_mosey.ko /data/local/tmp/wm/
+adb shell su -c "'sync; sh /data/local/tmp/wm/lifecycle_test.sh /data/local/tmp/wm/wonder_mosey.ko'"
+```
+
+Check: it ends with `ALL PASSED`.
+
+Three things a virtual `cfg80211` driver has to get right here, all because `mosey_server` deletes
+`wonder0` and creates it again:
+
+| Mistake | Result |
+|---|---|
+| `register_netdev()`/`unregister_netdev()` in `add`/`del_virtual_intf` | Deadlock: `cfg80211` already holds `rtnl_lock` |
+| `exit` removes only the interface created at load | `rmmod` hangs in `wiphy_unregister()` (reproduced) |
+| `exit` does not wait for pending netdev teardown | Kernel panic if a delete is still finishing (reproduced) |
 
 ## Stage 7: Bridge them
 
