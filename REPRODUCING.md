@@ -136,22 +136,29 @@ $RUN bash /proj/driver/wlan_tx/build_dbg.sh
 text it replaces, so on another tree it fails loudly instead of patching the wrong place.
 `montx_debug.patch` is the combined diff for reading.
 
-| Script | What it does | Needed for the working path? |
-|---|---|---|
-| `montx.patch`, `mk2` | Transmit from the monitor interface, with logging | No: firmware discards |
-| `mk3` | **`montx_inject` hook**: send a management frame through the station interface, skipping the `cfg80211` check | **Yes** |
-| `mk4` | Counters for management frames reaching the host | Diagnostic |
-| `mk5`, `mk6` | Add and remove a station interface inside global monitor mode | No: superseded by stage 5 |
-| `mk6` | Also a NULL check in monitor teardown | Only with global monitor mode |
-| `mk7` | Adjustable off-channel wait | **Yes** |
-| `mk8`–`mk12` | Raw data frames through the datapath | No: firmware drops them |
-| `mk13` | **Let data frames through the management path** | **Yes** |
-| `mk14` | Completion counters | Used by the tools |
-| `mk15` | **`montx_monchan` hook**: set the monitor channel beside a running station | **Yes** |
-| `mk16` | **`montx_rx` hook**: deliver received frames into `wonder0` | **Yes** |
-| `mk17` | Frame size limit to 2000 bytes | **Yes** |
+**Apply all of them, in order.** Some add nothing the working path uses, but later scripts edit the
+text they added, so leaving them out breaks the chain.
 
-Dead ends are left in so you can see what was tried and re-test them: your firmware may differ.
+| Script | What it does | Used by the working path? | Later scripts that fail without it |
+|---|---|---|---|
+| `montx.patch` | Transmit from the monitor interface | No: firmware discards | none |
+| `mk2` | Logging for the above | No | `mk3`, `mk14` |
+| `mk3` | **`montx_inject` hook**: send a management frame through the station interface, skipping the `cfg80211` check | **Yes** | `mk5`, `mk7`, `mk14`, `mk17` |
+| `mk4` | Counters for management frames reaching the host | No: diagnostic | none |
+| `mk5` | **`montx_offchan` switch**; also adds a station interface inside global monitor mode | **Yes**, the switch | `mk7` |
+| `mk6` | Removes that interface; NULL check in monitor teardown | No: global monitor mode only | `mk10` |
+| `mk7` | **`montx_wait`**: adjustable off-channel wait | **Yes** | none |
+| `mk8` | Raw data frames through the datapath | No: firmware drops them | `mk10` |
+| `mk9`–`mk12` | More work on that datapath route | No | none |
+| `mk13` | **Let data frames through the management path** | **Yes** | none |
+| `mk14` | **Completion counters** and quiet switch, read by `run_bridge.sh` | **Yes** | none |
+| `mk15` | **`montx_monchan` hook**: set the monitor channel beside a running station | **Yes** | none |
+| `mk16` | **`montx_rx` hook**: deliver received frames into `wonder0` | **Yes** | none |
+| `mk17` | Frame size limit to 2000 bytes | **Yes** | none |
+
+The last column was checked by leaving out one step at a time and seeing which later steps no longer
+apply. It does not show that a reduced set compiles or works; only the full set was built and run.
+The dead ends are also worth re-testing, since your firmware may behave differently.
 
 The working idea for sending:
 
