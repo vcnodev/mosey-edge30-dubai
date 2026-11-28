@@ -253,8 +253,21 @@ Three things a virtual `cfg80211` driver has to get right here, all because `mos
 | Frames `mosey_server` writes to `wonder0` | `montx_inject` |
 | AWDL frames heard on `mon0` (BSSID `00:25:00:ff:94:73`) | `montx_rx` → `wonder0` |
 
-Two details that mattered:
+Check the bridge sleeps when there is nothing to do, before running it for real. This needs
+`wonder0` (stage 6) but no patched driver and no radio:
 
+```bash
+adb push bridge/idle_test.sh /data/local/tmp/rt/      # mosey_bridge was pushed in "Before you start"
+adb shell su -c "'sh /data/local/tmp/rt/idle_test.sh /data/local/tmp/rt/mosey_bridge'"
+```
+
+Both lines should say `PASS`.
+
+Three details that mattered:
+
+- A packet socket bound to an interface that is down holds an error until it is read, and `poll()`
+  returns at once all that time. `wonder0` is down whenever Mosey is idle. Spinning there, with a
+  socket created per pass by `if_nametoindex()`, crashed Android's `system_server`.
 - `mosey_server` deletes and recreates `wonder0`. The bridge must re-bind when the interface
   index changes, or sending silently stops.
 - Load `wonder_mosey` with `mac_addr=` set to `wlan0`'s address, so the virtual interface uses
@@ -271,27 +284,30 @@ sh /data/local/tmp/rt/run_bridge.sh 300 receive   # iPhone -> this phone
 ```
 
 The script loads the patched driver, runs the bridge, and restores the stock driver at the end.
+The number is the longest it will run. It stops sooner:
+
+- a few seconds after Mosey logs the end of a transfer (also after a failed or declined one);
+- if `system_server`'s Java heap passes 250,000 KB, or its `ENOBUFS` errors pile up;
+- if you create the file `/data/local/tmp/rt/stop`.
 
 Adapt these for your device before running:
 
 - `input tap` coordinates for the Quick Share **Send** and **Receive** tabs.
 - `FREQ=5745`: the channel Mosey picks depends on your country.
 - The `WCNSS_qcom_cfg.ini` paths.
-- It saves screenshots and a capture of `mosey0` in `/data/local/tmp/rt`. These contain personal
-  data; delete them afterwards.
+- The heap limit: compare with `dumpsys meminfo system_server` on your idle phone.
 
-**Stop soon after your transfer** and watch for the system crash described in the README:
-
-```bash
-adb logcat -b events -d | grep -c SkDestroyListener
-```
+It saves screenshots, a capture of `mosey0`, the system log (`session.log`) and a list of every
+closed network connection (`destroyed.log`) in `/data/local/tmp/rt`. **These contain personal
+data**; delete them afterwards and never publish them unedited.
 
 ## If it goes wrong
 
 | Symptom | Try |
 |---|---|
 | Phone rebooted | Read `/sys/fs/pstore/` and `/data/system/dropbox/` |
-| Android restarted, kernel did not | `system_server_crash` entries in dropbox |
+| Android restarted, kernel did not | `system_server_crash` entries in dropbox; run `bridge/idle_test.sh` |
+| Run ends with `ABORT` | Something is flooding the system; `destroyed.log` shows which sockets |
 | Wi-Fi stays off afterwards | `svc wifi enable`, or reboot |
 | Peers appear, nothing is sent | Bridge not re-bound to the new `wonder0` |
 | Monitor channel set fails | Use `montx_monchan`, not `iw` or `nl80211` |

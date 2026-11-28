@@ -35,6 +35,25 @@ static int open_if(const char *name) {
     return fd;
 }
 
+/*
+ * A packet socket bound to an interface that is down holds ENETDOWN until it is
+ * read, and poll() returns at once all that time. Reading SO_ERROR clears it.
+ */
+static void clear_error(int fd) {
+    int e; socklen_t l = sizeof e;
+    getsockopt(fd, SOL_SOCKET, SO_ERROR, &e, &l);
+}
+
+/*
+ * if_nametoindex() opens and closes a socket on every call, and Android's
+ * system_server is told about each closed one. Use one socket we keep instead.
+ */
+static unsigned if_index(int ctl, const char *name) {
+    struct ifreq r = {0};
+    strncpy(r.ifr_name, name, IFNAMSIZ - 1);
+    return ioctl(ctl, SIOCGIFINDEX, &r) ? 0 : r.ifr_ifindex;
+}
+
 static int param_write(const char *name, const char *s, int n) {
     char path[128]; snprintf(path, sizeof path, P "%s", name);
     int fd = open(path, O_WRONLY); if (fd < 0) return -errno;
@@ -57,7 +76,9 @@ int main(int argc, char **argv) {
     unsigned freq = atoi(argv[2]);
     signal(SIGTERM, on_sig); signal(SIGINT, on_sig);
     int w = open_if("wonder0"), m = open_if("mon0");
-    unsigned widx = if_nametoindex("wonder0"); int rebinds = 0;
+    int ctl = socket(AF_INET, SOCK_DGRAM, 0);
+    if (ctl < 0) return 1;
+    unsigned widx = if_index(ctl, "wonder0"); int rebinds = 0;
     unsigned char me[6];
     struct ifreq ifr = {0}; strcpy(ifr.ifr_name, "wlan0");
     if (ioctl(w, SIOCGIFHWADDR, &ifr)) return 1;
@@ -69,8 +90,10 @@ int main(int argc, char **argv) {
     while (!stop && time(NULL) < end) {
         struct pollfd p[2] = {{w, POLLIN, 0}, {m, POLLIN, 0}};
         poll(p, 2, 200);
+        if (p[0].revents & POLLERR) clear_error(w);
+        if (p[1].revents & POLLERR) clear_error(m);
         /* mosey_server recreates wonder0, which silently orphans our socket */
-        unsigned now_idx = if_nametoindex("wonder0");
+        unsigned now_idx = if_index(ctl, "wonder0");
         if (now_idx && now_idx != widx) {
             close(w); w = open_if("wonder0"); widx = now_idx; rebinds++;
             printf("wonder0 recreated, rebound to ifindex %u\n", widx);

@@ -4,17 +4,20 @@ Experimental AirDrop ↔ Quick Share on the **Motorola Edge 30** (`dubai`, Snapd
 Qualcomm WCN6750), using Google's **Mosey** extension, a patched `qcacld` Wi-Fi driver and a
 userspace AWDL bridge. Root required.
 
-> **Research code. Not for daily use.** It removes safety checks from the Wi-Fi driver, adds
-> debug hooks, and one receive session was followed by Android's system process crashing
-> (see [Known issues](#known-issues)). It can panic your phone. Use at your own risk.
+> **Research code. Not for daily use.** It removes safety checks from the Wi-Fi driver and adds
+> debug hooks. It can panic your phone. Use at your own risk.
 
-## Status (28 November 2026)
+## Status (29 November 2026)
 
-| Direction | Result | Times tested |
-|---|---|---|
-| Edge 30 → iPhone | 112 KB screenshot, 5.7 s from send to complete (including accepting) | once |
-| iPhone → Edge 30 | 24,111,176 byte video, 16.4 s from accept to complete (~1.5 MB/s) | once |
-| Discovery | each phone listed the other | a few runs |
+| Direction | File | Time | Date |
+|---|---|---|---|
+| Edge 30 → iPhone | 112,302 byte screenshot | 5.7 s from send to complete, including accepting | 28 Nov |
+| Edge 30 → iPhone | the same screenshot | 9.2 s, of which about 3.6 s waiting for accept | 29 Nov |
+| iPhone → Edge 30 | 24,111,176 byte video | 16.4 s from start to end (~1.5 MB/s) | 28 Nov |
+| iPhone → Edge 30 | the same video | 16.6 s; both received copies have the same checksum | 29 Nov |
+
+That is two runs in each direction, all with one iPhone. The 29 November runs used the current
+`wonder_mosey` source. The iPhone must be awake with AirDrop set to **Everyone**.
 
 It only works while `bridge/run_bridge.sh` is running. Nothing is packaged for normal use.
 
@@ -52,7 +55,7 @@ sharing.
 | [`REPRODUCING.md`](REPRODUCING.md) | **How this was done, step by step, for trying other devices** |
 | `driver/wlan_tx/` | Build environment and patch scripts for `wlan.ko` |
 | `driver/wonder_module/` | Virtual PHY source, build script and lifecycle test |
-| `bridge/` | Userspace bridge and run script |
+| `bridge/` | Userspace bridge, run script and idle test |
 | `tools/` | Radio test and capture tools, symbol extraction |
 | `module/` | The `service.sh` and `sepolicy.rule` used on this phone |
 
@@ -62,14 +65,16 @@ Google's `mosey_server`, `libmosey_daemon_ffi.so` and the MoseyApp APKs are **no
 redistributed here, nor are firmware images, vendor modules or the kernel tree.
 Get them from their original sources.
 
+## Fixed: Android running out of memory
+
+Bridge versions before 29 November 2026 could crash `system_server` (Java heap exhausted in
+`NetworkStatsService`, with `SkDestroyListener ... ENOBUFS` in the log). Whenever `wonder0` was
+down, the bridge's loop spun on an unread socket error and called `if_nametoindex()` on each pass,
+creating and closing tens of thousands of sockets per second. `bridge/idle_test.sh` checks for it
+without any radio. **Update if you copied an earlier version.**
+
 ## Known issues
 
-- After one iPhone → Edge 30 transfer, with the bridge still running, `system_server` ran out of
-  Java heap three times (`NetworkStatsService`, `NetlinkMonitor`). A flood of
-  `SkDestroyListener ... ENOBUFS` events preceded it. **The cause is unknown.**
-- The transfers above used an earlier build of `wonder_mosey.ko`. The current source also fixes two
-  unload bugs; it passed the lifecycle test and ran with `mosey_server`, but no transfer has been
-  repeated with it.
 - Wi-Fi auto-connect has to be turned off by hand before running.
 - Larger Edge 30 → iPhone transfers are untested.
 - Not tested: reliability over repeated runs, battery use, regulatory behaviour on other channels.
