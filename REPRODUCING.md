@@ -1,0 +1,271 @@
+# Reproducing this on another device
+
+This is the path that worked on the Motorola Edge 30 (WCN6750, `qcacld-3.0`), in order, with
+the check that told us whether to continue. Run the checks before building anything: several
+can end the attempt early and cheaply.
+
+Commands marked *(root)* run on the phone under `su`. Everything else runs on a computer.
+
+**What transfers to other devices**
+
+| Your device | Expectation |
+|---|---|
+| Qualcomm Wi-Fi with `qcacld-3.0` built as a loadable `wlan.ko` | Closest match. The patch points are likely to exist, with different line context |
+| Other Wi-Fi drivers (Broadcom, MediaTek, Exynos) | Stages 1, 2 and 6 apply. The driver patches do not |
+| Driver built into the kernel | You would have to flash a kernel. Not covered |
+
+Only the Edge 30 has been tested.
+
+## Before you start
+
+- Unlocked bootloader and root. **Keep a stock `boot.img` for your exact build.**
+- The kernels here panic on oops (`CONFIG_PANIC_ON_OOPS=y`). A bad driver reboots the phone.
+- Load test drivers with `insmod` at runtime only. A reboot then restores the stock driver.
+  Do not put an experimental `wlan.ko` into a Magisk module.
+- An iPhone (or Mac) you own, with AirDrop set to **Everyone**.
+- Computer: `adb`, Docker, Android NDK, roughly 5 GB free.
+- Transmit only to your own equipment where a test needs a target.
+
+Build the tools once, then push them:
+
+```bash
+CC=$NDK/toolchains/llvm/prebuilt/<host>/bin/aarch64-linux-android34-clang
+mkdir -p out
+for f in tools/radio_test/*.c tools/capture/*.c bridge/*.c; do
+  $CC -static -O2 -o out/$(basename ${f%.c}) $f
+done
+adb shell mkdir -p /data/local/tmp/rt
+adb push out/. bridge/run_bridge.sh /data/local/tmp/rt/
+```
+
+The scripts in `tools/*/run_*.sh` are the actual one-off experiments. They contain this phone's
+paths and channels: read one before running it.
+
+---
+
+## Stage 1: Know your hardware
+
+```bash
+adb shell getprop ro.product.device
+adb shell uname -r
+adb shell su -c 'grep -E "wlan|qca|bcmdhd|mt76" /proc/modules; ls /vendor/lib/modules'
+adb shell su -c 'zcat /proc/config.gz' > device/device.config
+adb pull /vendor/lib/modules/wlan.ko device/device_wlan.ko
+grep -E "CONFIG_(CFI_CLANG|LTO|MODVERSIONS|MODULE_UNLOAD|MODULE_SIG|CLANG_VERSION)" device/device.config
+```
+
+You need a loadable driver, `MODULE_UNLOAD=y`, no enforced module signatures, and **kernel
+source at the commit named in `uname -r`**.
+
+Check the stock driver survives a reload:
+
+```bash
+adb shell su -c 'svc wifi disable; sleep 4; ip link set wlan0 down; rmmod wlan && insmod /vendor/lib/modules/wlan.ko; svc wifi enable'
+```
+
+## Stage 2: Test the stock radio
+
+**Receive (monitor mode).** On `qcacld`:
+
+```bash
+adb shell su -c 'svc wifi disable; ip link set wlan0 down; echo 4 > /sys/module/wlan/parameters/con_mode; ip link set wlan0 up'
+adb shell su -c '/data/local/tmp/rt/chan wlan0 2437; /data/local/tmp/rt/listen wlan0 10'
+```
+
+Open the AirDrop share sheet on the iPhone. The `awdl=` count should be clearly above zero on
+channel 6, 44 or 149. Reboot or write `0` to `con_mode` to return.
+
+**Send (normal mode).** `tools/radio_test/actiontx.c` sends an off-channel action frame and
+reports whether it was acknowledged. Target your own access point.
+
+**Edge 30 results**, to compare:
+
+| Path | Result |
+|---|---|
+| Monitor mode receive | works, hears AWDL |
+| Monitor mode send, stock | no transmit function in the driver |
+| Monitor mode send, patched | firmware **discards** every frame |
+| Normal mode send, public action frame | acknowledged on channels 6 and 149 |
+| Normal mode send, vendor action (AWDL's type) | refused by `cfg80211` when unassociated |
+| Normal mode receive of AWDL | nothing delivered |
+
+If your phone cannot transmit composed management frames at all, stop here.
+
+## Stage 3: Build your own `wlan.ko`
+
+Do this **unmodified** first.
+
+1. Put the kernel tree in `upstream/kernel/` and your files in `device/`.
+2. Make the symbol checksum list from your stock driver:
+   ```bash
+   python3 tools/extract_symvers.py device/device_wlan.ko > device/Module.symvers
+   ```
+3. Match the compiler's major version (`driver/wlan_tx/Dockerfile` installs Clang 21).
+   With CFI on, a mismatch can panic the phone.
+4. Edit `build.sh` for your driver path, then:
+   ```bash
+   docker build -t wlan-builder driver/wlan_tx
+   docker volume create wlanbuild
+   RUN="docker run --rm -v wlanbuild:/w -v $PWD:/proj -v $PWD/upstream/kernel/.git:/repo:ro wlan-builder"
+   $RUN bash /proj/driver/wlan_tx/prep.sh          # clone inside Linux, configure
+   $RUN bash /proj/driver/wlan_tx/build.sh wlan_stock
+   python3 driver/wlan_tx/cmp.py driver/wlan_tx/out/wlan_stock.ko
+   ```
+
+Continue only if:
+
+- `prep.sh` prints no config differences except the compiler version, and your exact kernel release.
+- `cmp.py` shows **the same imports, no CRC mismatches**, and the same
+  `.gnu.linkonce.this_module` size.
+- The module loads and Wi-Fi scans.
+
+Building on a case-insensitive filesystem (macOS default) corrupts some kernel files; that is why
+`prep.sh` clones inside a Docker volume.
+
+A patch may only call symbols already in your `Module.symvers`.
+
+## Stage 4: Make the driver send
+
+Build the full patch set:
+
+```bash
+$RUN bash /proj/driver/wlan_tx/build_dbg.sh
+```
+
+`build_dbg.sh` applies `montx.patch` (generated by `mk.py`) and then `mk2.py` … `mk17.py`. Each script asserts the
+text it replaces, so on another tree it fails loudly instead of patching the wrong place.
+`montx_debug.patch` is the combined diff for reading.
+
+| Script | What it does | Needed for the working path? |
+|---|---|---|
+| `montx.patch`, `mk2` | Transmit from the monitor interface, with logging | No: firmware discards |
+| `mk3` | **`montx_inject` hook**: send a management frame through the station interface, skipping the `cfg80211` check | **Yes** |
+| `mk4` | Counters for management frames reaching the host | Diagnostic |
+| `mk5`, `mk6` | Add and remove a station interface inside global monitor mode | No: superseded by stage 5 |
+| `mk6` | Also a NULL check in monitor teardown | Only with global monitor mode |
+| `mk7` | Adjustable off-channel wait | **Yes** |
+| `mk8`–`mk12` | Raw data frames through the datapath | No: firmware drops them |
+| `mk13` | **Let data frames through the management path** | **Yes** |
+| `mk14` | Completion counters | Used by the tools |
+| `mk15` | **`montx_monchan` hook**: set the monitor channel beside a running station | **Yes** |
+| `mk16` | **`montx_rx` hook**: deliver received frames into `wonder0` | **Yes** |
+| `mk17` | Frame size limit to 2000 bytes | **Yes** |
+
+Dead ends are left in so you can see what was tried and re-test them: your firmware may differ.
+
+The working idea for sending:
+
+- `cfg80211` is built into the kernel and rejects some frames. The driver's own transmit function
+  does not repeat those checks, so a module hook calls it directly.
+- The firmware refused data frames on the datapath but **accepted them on the management path**.
+  Proof on air: your access point acknowledges them and replies with a deauthentication.
+- Keep the off-channel flag on. Without it, frames were discarded.
+
+Measured transmit rate on this path: 180–300 KB/s.
+
+## Stage 5: Receive while sending
+
+Global monitor mode needs Android's Wi-Fi off, which stops Mosey. Use a **concurrent monitor
+interface** instead:
+
+1. Add `monitor_mode_concurrency=1` before the `END` line of `WCNSS_qcom_cfg.ini`
+   (bind-mount a copy; `run_bridge.sh` does this), then reload the driver.
+2. Leave `wlan0` enabled but **not connected**.
+3. *(root)* `monif add mon0; ip link set mon0 up`
+4. *(root)* `echo 5745 > /sys/module/wlan/parameters/montx_monchan`
+
+Linux refuses a monitor channel change while a normal interface runs
+(`cfg80211_has_monitors_only`); the hook goes around that.
+
+Check: `listen mon0 10` shows AWDL frames while `montx_inject` is sending.
+
+## Stage 6: Get Mosey running
+
+1. Get Google's Mosey files yourself, for example by following
+   [mosey-extended](https://github.com/thelok1s/mosey-extended). Install its module, then use this
+   repo's `module/service.sh` and `module/sepolicy.rule`. The module ID assumed by
+   `run_bridge.sh` is `mosey-edge30`.
+2. Provide `wonder0`. `run_bridge.sh` loads
+   `/data/adb/modules/mosey-edge30/system/vendor/lib/modules/wonder_mosey.ko`, built for your kernel.
+3. Open Quick Share, then *(root)*:
+   ```bash
+   am start-service -n com.google.android.mosey/.ExternalSharingService -a com.google.android.nearby.SHARING_PROVIDER
+   ```
+
+**Use `start-service`, not `start-foreground-service`.** The service never calls
+`startForeground()`, so Android kills the app after about 30 seconds.
+
+Check: `dumpsys com.google.pixel.moseyservice.IMoseyService/default` shows a channel and a
+master node, and `wonder0`'s transmit counter rises.
+
+Notes:
+
+- No feature-flag edits were needed. Flag `45713369` defaults to `true` in build 16753.
+  Do not rewrite or delete Play services' `phenotype.db` files.
+- If a Play Store update replaces the app, the bundled version may need restoring.
+
+> **Warning about `driver/wonder_module/wonder_mosey.c`.** The source here is older than the
+> binary used in testing. It calls `register_netdev()`/`unregister_netdev()` from `cfg80211`
+> callbacks that already hold `rtnl_lock`, which **deadlocks** when `mosey_server` recreates
+> `wonder0`. Fix before building: use `register_netdevice()`/`unregister_netdevice()` in
+> `wonder_add_virtual_intf`/`wonder_del_virtual_intf`, set `needs_free_netdev` so the device is
+> freed exactly once, and keep the module-exit path from freeing an already deleted interface.
+> That fix has not been rewritten or tested here. Its build scripts also have not been re-run
+> since the folder layout changed.
+
+## Stage 7: Bridge them
+
+`bridge/mosey_bridge.c` does two things:
+
+| From | To |
+|---|---|
+| Frames `mosey_server` writes to `wonder0` | `montx_inject` |
+| AWDL frames heard on `mon0` (BSSID `00:25:00:ff:94:73`) | `montx_rx` → `wonder0` |
+
+Two details that mattered:
+
+- `mosey_server` deletes and recreates `wonder0`. The bridge must re-bind when the interface
+  index changes, or sending silently stops.
+- Load `wonder_mosey` with `mac_addr=` set to `wlan0`'s address, so the virtual interface uses
+  the real sender's MAC.
+
+## Stage 8: Run it
+
+Turn **auto-connect off** for your Wi-Fi network, push your built driver as
+`/data/local/tmp/rt/wlan_montx.ko`, unlock the phone, then *(root)*:
+
+```bash
+sh /data/local/tmp/rt/run_bridge.sh 300 send      # this phone -> iPhone
+sh /data/local/tmp/rt/run_bridge.sh 300 receive   # iPhone -> this phone
+```
+
+The script loads the patched driver, runs the bridge, and restores the stock driver at the end.
+
+Adapt these for your device before running:
+
+- `input tap` coordinates for the Quick Share **Send** and **Receive** tabs.
+- `FREQ=5745`: the channel Mosey picks depends on your country.
+- The `WCNSS_qcom_cfg.ini` paths.
+- It saves screenshots and a capture of `mosey0` in `/data/local/tmp/rt`. These contain personal
+  data; delete them afterwards.
+
+**Stop soon after your transfer** and watch for the system crash described in the README:
+
+```bash
+adb logcat -b events -d | grep -c SkDestroyListener
+```
+
+## If it goes wrong
+
+| Symptom | Try |
+|---|---|
+| Phone rebooted | Read `/sys/fs/pstore/` and `/data/system/dropbox/` |
+| Android restarted, kernel did not | `system_server_crash` entries in dropbox |
+| Wi-Fi stays off afterwards | `svc wifi enable`, or reboot |
+| Peers appear, nothing is sent | Bridge not re-bound to the new `wonder0` |
+| Monitor channel set fails | Use `montx_monchan`, not `iw` or `nl80211` |
+
+## Reporting results for another device
+
+Please include: model, SoC and Wi-Fi chip, kernel release, which stages passed, and the check
+output. Remove MAC addresses, network names and device names first.

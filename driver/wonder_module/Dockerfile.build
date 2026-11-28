@@ -1,0 +1,37 @@
+# syntax=docker/dockerfile:1
+FROM wonder-builder:latest
+
+WORKDIR /build
+
+RUN --mount=type=bind,source=upstream/kernel,target=/kernel_src \
+    --mount=type=bind,source=driver/wonder_module,target=/mod_src \
+    --mount=type=bind,source=device/device.config,target=/device.config \
+    --mount=type=bind,source=device/Module.symvers,target=/Module.symvers \
+    bash -c 'set -ex && \
+    mkdir -p /build/kout /build/module /out && \
+    cp /mod_src/wonder_mosey.c /mod_src/Makefile /build/module/ && \
+    export ARCH=arm64 && \
+    export CROSS_COMPILE=aarch64-linux-gnu- && \
+    export CC=clang && \
+    export LD=ld.lld && \
+    export LLVM=1 && \
+    export LLVM_IAS=1 && \
+    export LOCALVERSION="-g678598486e6a" && \
+    echo "=== 1. Copy config and run olddefconfig ===" && \
+    cp /device.config /build/kout/.config && \
+    make -C /kernel_src O=/build/kout olddefconfig && \
+    echo "=== 2. Check vermagic ===" && \
+    make -C /kernel_src O=/build/kout kernelversion && \
+    make -C /kernel_src O=/build/kout kernelrelease && \
+    echo "=== 3. Running modules_prepare ===" && \
+    make -C /kernel_src O=/build/kout -j$(nproc) modules_prepare && \
+    echo "=== 4. Copying Module.symvers ===" && \
+    cp /Module.symvers /build/kout/Module.symvers && \
+    echo "=== 5. Compiling wonder_mosey.ko ===" && \
+    make -C /build/kout M=/build/module modules && \
+    echo "=== 6. Inspecting module ===" && \
+    modinfo /build/module/wonder_mosey.ko && \
+    cp /build/module/wonder_mosey.ko /out/'
+
+FROM scratch
+COPY --from=0 /out/wonder_mosey.ko /wonder_mosey.ko

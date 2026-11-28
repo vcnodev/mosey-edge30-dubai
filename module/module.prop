@@ -1,0 +1,6 @@
+id=mosey-edge30
+name=Mosey Extended (Motorola Edge 30)
+version=v4.7
+versionCode=470
+author=thelok1s & Antigravity
+description=Mosey daemon and virtual wonder PHY for Motorola Edge 30. Experimental: the virtual PHY has no radio, so AirDrop transfer does not work yet.

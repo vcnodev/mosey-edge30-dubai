@@ -1,0 +1,7 @@
+# mosey_server runs in the magisk domain; only MoseyApp (priv_app) talks to it.
+allow magisk default_android_service service_manager { add find }
+allow magisk servicemanager binder { call transfer }
+allow servicemanager magisk binder { call transfer }
+allow priv_app default_android_service service_manager find
+allow priv_app magisk binder { call transfer }
+allow magisk priv_app binder { call transfer }

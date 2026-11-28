@@ -1,0 +1,23 @@
+# vendor / Google binaries and firmware
+*.ko
+*.o
+*.so
+*.apk
+*.img
+*.zip
+mosey_server*
+device/
+upstream/
+driver/wlan_tx/out/
+out/
+# captures and personal data
+*.pcap
+*.png
+*.log
+*.tar
+*.db
+logcat*
+results/
+recovery/
+.DS_Store
+__pycache__/

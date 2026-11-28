@@ -1,0 +1,652 @@
+diff --git a/drivers/staging/qca-wifi-host-cmn/dp/wifi3.0/dp_main.c b/drivers/staging/qca-wifi-host-cmn/dp/wifi3.0/dp_main.c
+index 7016cfacc..6c1c8505a 100644
+--- a/drivers/staging/qca-wifi-host-cmn/dp/wifi3.0/dp_main.c
++++ b/drivers/staging/qca-wifi-host-cmn/dp/wifi3.0/dp_main.c
+@@ -2245,6 +2245,22 @@ static void dp_interrupt_timer(void *arg)
+ 	if (!qdf_atomic_read(&soc->cmn_init_done))
+ 		return;
+ 
++	/* EXPERIMENT: reap TX completions, normally skipped in monitor mode */
++	{
++		int c, ring;
++
++		for (c = 0; c < wlan_cfg_get_num_contexts(soc->wlan_cfg_ctx); c++) {
++			struct dp_intr *ictx = &soc->intr_ctx[c];
++			uint8_t mask = ictx->tx_ring_mask;
++
++			for (ring = 0; mask; ring++, mask >>= 1)
++				if (mask & 1)
++					dp_tx_comp_handler(ictx, soc,
++						soc->tx_comp_ring[ring].hal_srng,
++						ring, 64);
++		}
++	}
++
+ 	if (pdev->mon_chan_band != REG_BAND_UNKNOWN) {
+ 		lmac_id = pdev->ch_band_lmac_id_mapping[pdev->mon_chan_band];
+ 		if (qdf_likely(lmac_id != DP_MON_INVALID_LMAC_ID)) {
+diff --git a/drivers/staging/qca-wifi-host-cmn/dp/wifi3.0/dp_tx.c b/drivers/staging/qca-wifi-host-cmn/dp/wifi3.0/dp_tx.c
+index 817ffbf37..efbf652e7 100644
+--- a/drivers/staging/qca-wifi-host-cmn/dp/wifi3.0/dp_tx.c
++++ b/drivers/staging/qca-wifi-host-cmn/dp/wifi3.0/dp_tx.c
+@@ -18,6 +18,9 @@
+  */
+ 
+ #include "htt.h"
++#include <linux/moduleparam.h>
++static int montx_dp_log;
++module_param(montx_dp_log, int, 0644);
+ #include "dp_htt.h"
+ #include "hal_hw_headers.h"
+ #include "dp_tx.h"
+@@ -1041,12 +1044,21 @@ struct dp_tx_desc_s *dp_tx_prepare_desc_single(struct dp_vdev *vdev,
+ 	struct dp_pdev *pdev = vdev->pdev;
+ 	struct dp_soc *soc = pdev->soc;
+ 
+-	if (dp_tx_limit_check(vdev))
++	if (dp_tx_limit_check(vdev)) {
++		if (montx_dp_log)
++			pr_info_ratelimited("montx: desc fail: %s soc %d/%u pdev %d/%u pool %u\n", "limit",
++				qdf_atomic_read(&soc->num_tx_outstanding), soc->num_tx_allowed,
++				qdf_atomic_read(&pdev->num_tx_outstanding), pdev->num_tx_allowed, desc_pool_id);
+ 		return NULL;
++	}
+ 
+ 	/* Allocate software Tx descriptor */
+ 	tx_desc = dp_tx_desc_alloc(soc, desc_pool_id);
+ 	if (qdf_unlikely(!tx_desc)) {
++		if (montx_dp_log)
++			pr_info_ratelimited("montx: desc fail: %s soc %d/%u pdev %d/%u pool %u\n", "alloc",
++				qdf_atomic_read(&soc->num_tx_outstanding), soc->num_tx_allowed,
++				qdf_atomic_read(&pdev->num_tx_outstanding), pdev->num_tx_allowed, desc_pool_id);
+ 		DP_STATS_INC(vdev, tx_i.dropped.desc_na.num, 1);
+ 		return NULL;
+ 	}
+@@ -1147,6 +1159,10 @@ struct dp_tx_desc_s *dp_tx_prepare_desc_single(struct dp_vdev *vdev,
+ 	return tx_desc;
+ 
+ failure:
++	if (montx_dp_log)
++		pr_info_ratelimited("montx: desc fail: %s soc %d/%u pdev %d/%u pool %u\n", "later",
++			qdf_atomic_read(&soc->num_tx_outstanding), soc->num_tx_allowed,
++			qdf_atomic_read(&pdev->num_tx_outstanding), pdev->num_tx_allowed, desc_pool_id);
+ 	dp_tx_desc_release(tx_desc, desc_pool_id);
+ 	return NULL;
+ }
+@@ -4554,6 +4570,9 @@ void dp_tx_comp_process_tx_status(struct dp_soc *soc,
+ 	qdf_nbuf_t nbuf = tx_desc->nbuf;
+ 	uint8_t dp_status;
+ 
++	if (montx_dp_log)
++		pr_info("montx: data hw completion status %u\n", ts->status);
++
+ 	if (!nbuf) {
+ 		dp_info_rl("invalid tx descriptor. nbuf NULL");
+ 		goto out;
+@@ -4797,6 +4816,8 @@ void dp_tx_process_htt_completion(struct dp_tx_desc_s *tx_desc, uint8_t *status,
+ 	if (!vdev)
+ 		return;
+ 	tx_status = HTT_TX_WBM_COMPLETION_V2_TX_STATUS_GET(htt_desc[0]);
++	if (montx_dp_log)
++		pr_info("montx: data fw completion status %u\n", tx_status);
+ 	htt_handle = (struct htt_soc *)soc->htt_handle;
+ 	htt_wbm_event_record(htt_handle->htt_logger_handle, tx_status, status);
+ 
+@@ -5026,6 +5047,9 @@ uint32_t dp_tx_comp_handler(struct dp_intr *int_ctx, struct dp_soc *soc,
+ 				hal_tx_comp_get_peer_id(tx_comp_hal_desc);
+ 			tx_desc->tx_status =
+ 				hal_tx_comp_get_tx_status(tx_comp_hal_desc);
++			if (montx_dp_log)
++				pr_info("montx: data hw completion status %u\n",
++					tx_desc->tx_status);
+ 			/*
+ 			 * If the fast completion mode is enabled extended
+ 			 * metadata from descriptor is not copied
+diff --git a/drivers/staging/qca-wifi-host-cmn/umac/cmn_services/mgmt_txrx/dispatcher/src/wlan_mgmt_txrx_tgt_api.c b/drivers/staging/qca-wifi-host-cmn/umac/cmn_services/mgmt_txrx/dispatcher/src/wlan_mgmt_txrx_tgt_api.c
+index 6c16f2aaa..b3ea0e109 100644
+--- a/drivers/staging/qca-wifi-host-cmn/umac/cmn_services/mgmt_txrx/dispatcher/src/wlan_mgmt_txrx_tgt_api.c
++++ b/drivers/staging/qca-wifi-host-cmn/umac/cmn_services/mgmt_txrx/dispatcher/src/wlan_mgmt_txrx_tgt_api.c
+@@ -1069,6 +1069,11 @@ mgmt_rx_is_bssid_valid(struct qdf_mac_addr *mac_addr)
+ 	return true;
+ }
+ 
++/* EXPERIMENT: what does firmware deliver to the host? */
++static unsigned int montx_rx_all, montx_rx_apple;
++module_param(montx_rx_all, uint, 0644);
++module_param(montx_rx_apple, uint, 0644);
++
+ QDF_STATUS tgt_mgmt_txrx_rx_frame_handler(
+ 			struct wlan_objmgr_psoc *psoc,
+ 			qdf_nbuf_t buf,
+@@ -1109,6 +1114,11 @@ QDF_STATUS tgt_mgmt_txrx_rx_frame_handler(
+ 	 * Waiting for a new parameter: pdev id to get added in rx event
+ 	 */
+ 
++	montx_rx_all++;
++	if (buflen >= 28 && data[0] == 0xd0 && data[24] == 127 &&
++	    data[25] == 0x00 && data[26] == 0x17 && data[27] == 0xf2)
++		montx_rx_apple++;
++
+ 	mgmt_type = (wh)->i_fc[0] & IEEE80211_FC0_TYPE_MASK;
+ 	mgmt_subtype = (wh)->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK;
+ 
+diff --git a/drivers/staging/qcacld-3.0/components/p2p/core/src/wlan_p2p_off_chan_tx.c b/drivers/staging/qcacld-3.0/components/p2p/core/src/wlan_p2p_off_chan_tx.c
+index 1478df85d..cf36c1a61 100644
+--- a/drivers/staging/qcacld-3.0/components/p2p/core/src/wlan_p2p_off_chan_tx.c
++++ b/drivers/staging/qcacld-3.0/components/p2p/core/src/wlan_p2p_off_chan_tx.c
+@@ -613,7 +613,7 @@ static QDF_STATUS p2p_populate_mac_header(
+ 		peer = wlan_objmgr_get_peer(psoc, pdev_id, mac_addr,
+ 					    WLAN_P2P_ID);
+ 	}
+-	if (!peer && tx_ctx->rand_mac_tx) {
++	if (!peer) {
+ 		vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc,
+ 							    tx_ctx->vdev_id,
+ 							    WLAN_P2P_ID);
+@@ -738,6 +738,12 @@ static QDF_STATUS p2p_get_frame_info(uint8_t *data_buf, uint32_t length,
+ 
+ 	type = P2P_GET_TYPE_FRM_FC(buf[0]);
+ 	sub_type = P2P_GET_SUBTYPE_FRM_FC(buf[0]);
++	/* EXPERIMENT: also let a data frame (FC type bits 10) through */
++	if ((buf[0] & 0x0c) == 0x08) {
++		frame_info->type = P2P_FRAME_MGMT;
++		frame_info->sub_type = 0;
++		return QDF_STATUS_SUCCESS;
++	}
+ 	if (type != P2P_FRAME_MGMT) {
+ 		p2p_err("just support mgmt frame");
+ 		return QDF_STATUS_E_FAILURE;
+@@ -1096,7 +1102,7 @@ static QDF_STATUS p2p_mgmt_tx(struct tx_action_context *tx_ctx,
+ 		peer = wlan_objmgr_get_peer(psoc, pdev_id, mac_addr,
+ 					    WLAN_P2P_ID);
+ 	}
+-	if (!peer && tx_ctx->rand_mac_tx) {
++	if (!peer) {
+ 		vdev = wlan_objmgr_get_vdev_by_id_from_psoc(
+ 				psoc, tx_ctx->vdev_id, WLAN_P2P_ID);
+ 		if (vdev) {
+diff --git a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c
+index 5ffa66dab..7ef2ef7e4 100644
+--- a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c
++++ b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c
+@@ -26198,3 +26198,34 @@ static struct cfg80211_ops wlan_hdd_cfg80211_ops = {
+ 	.get_channel = wlan_hdd_cfg80211_get_channel,
+ 	.set_bitrate_mask = wlan_hdd_cfg80211_set_bitrate_mask,
+ };
++
++/* EXPERIMENT: set the monitor channel while a station interface is running,
++ * which cfg80211 refuses (cfg80211_has_monitors_only).
++ */
++static int montx_monchan_set(const char *val, const struct kernel_param *kp)
++{
++	struct hdd_context *hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
++	struct cfg80211_chan_def chandef;
++	struct ieee80211_channel *chan;
++	unsigned int freq;
++	int ret;
++
++	if (kstrtouint(val, 10, &freq))
++		return -EINVAL;
++	if (!hdd_ctx || wlan_hdd_validate_context(hdd_ctx))
++		return -ENODEV;
++	chan = ieee80211_get_channel(hdd_ctx->wiphy, freq);
++	if (!chan)
++		return -EINVAL;
++	cfg80211_chandef_create(&chandef, chan, NL80211_CHAN_NO_HT);
++	rtnl_lock();
++	ret = __wlan_hdd_cfg80211_set_mon_ch(hdd_ctx->wiphy, &chandef);
++	rtnl_unlock();
++	pr_info("montx: monitor channel %u ret %d\n", freq, ret);
++	return ret;
++}
++
++static const struct kernel_param_ops montx_monchan_ops = {
++	.set = montx_monchan_set,
++};
++module_param_cb(montx_monchan, &montx_monchan_ops, NULL, 0200);
+diff --git a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
+index b02e95963..ce6fd1186 100644
+--- a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
++++ b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
+@@ -5352,10 +5352,94 @@ static const struct net_device_ops wlan_drv_ops = {
+ };
+ 
+ #ifdef FEATURE_MONITOR_MODE_SUPPORT
+-/* Monitor mode net_device_ops, doesnot Tx and most of operations. */
++/*
++ * EXPERIMENT: monitor-mode TX for 802.11 management frames only.
++ * Frames are queued here and handed to firmware from process context,
++ * because sme_send_mgmt_tx() takes a mutex.
++ */
++#define HDD_MON_TXQ_MAX 64
++#define HDD_MON_FRAME_MAX 1500
++
++static struct sk_buff_head hdd_mon_txq;
++static struct net_device *hdd_mon_tx_dev;
++
++static void hdd_mon_tx_work_fn(struct work_struct *work)
++{
++	struct sk_buff *skb;
++
++	while ((skb = skb_dequeue(&hdd_mon_txq))) {
++		struct hdd_adapter *adapter =
++			WLAN_HDD_GET_PRIV_PTR(hdd_mon_tx_dev);
++		struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(adapter);
++
++		if (!wlan_hdd_validate_context(hdd_ctx) &&
++		    !wlan_hdd_validate_vdev_id(adapter->vdev_id)) {
++			QDF_STATUS status;
++
++			status = sme_send_mgmt_tx(hdd_ctx->mac_handle,
++						  adapter->vdev_id,
++						  skb->data, skb->len);
++			pr_info_ratelimited("montx: vdev %d fc 0x%02x len %u status %d\n",
++					    adapter->vdev_id, skb->data[0],
++					    skb->len, status);
++		}
++		dev_kfree_skb(skb);
++	}
++}
++
++static DECLARE_WORK(hdd_mon_tx_work, hdd_mon_tx_work_fn);
++
++static netdev_tx_t hdd_mon_start_xmit(struct sk_buff *skb,
++				      struct net_device *dev)
++{
++	unsigned int rtap_len;
++
++	/* radiotap: version 0, pad, little-endian total length */
++	if (skb_linearize(skb) || skb->len < 8 || skb->data[0])
++		goto drop;
++	rtap_len = skb->data[2] | (skb->data[3] << 8);
++	if (rtap_len < 8 || skb->len < rtap_len + 24 ||
++	    skb->len - rtap_len > HDD_MON_FRAME_MAX)
++		goto drop;
++	skb_pull(skb, rtap_len);
++	/* protocol version 0, type management */
++	if ((skb->data[0] & 0x0f) ||
++	    skb_queue_len(&hdd_mon_txq) >= HDD_MON_TXQ_MAX)
++		goto drop;
++
++	skb_queue_tail(&hdd_mon_txq, skb);
++	schedule_work(&hdd_mon_tx_work);
++	return NETDEV_TX_OK;
++drop:
++	dev->stats.tx_dropped++;
++	dev_kfree_skb_any(skb);
++	return NETDEV_TX_OK;
++}
++
++static int hdd_mon_tx_open(struct net_device *dev)
++{
++	int errno = hdd_mon_open(dev);
++
++	if (!errno) {
++		hdd_mon_tx_dev = dev;
++		netif_tx_start_all_queues(dev);
++		netif_carrier_on(dev);
++	}
++	return errno;
++}
++
++static int hdd_mon_tx_stop(struct net_device *dev)
++{
++	netif_tx_disable(dev);
++	cancel_work_sync(&hdd_mon_tx_work);
++	skb_queue_purge(&hdd_mon_txq);
++	return hdd_stop(dev);
++}
++
+ static const struct net_device_ops wlan_mon_drv_ops = {
+-	.ndo_open = hdd_mon_open,
+-	.ndo_stop = hdd_stop,
++	.ndo_open = hdd_mon_tx_open,
++	.ndo_stop = hdd_mon_tx_stop,
++	.ndo_start_xmit = hdd_mon_start_xmit,
+ 	.ndo_get_stats = hdd_get_stats,
+ };
+ 
+@@ -5366,6 +5450,8 @@ static const struct net_device_ops wlan_mon_drv_ops = {
+  */
+ static void hdd_set_mon_ops(struct net_device *dev)
+ {
++	if (!hdd_mon_txq.next)
++		skb_queue_head_init(&hdd_mon_txq);
+ 	dev->netdev_ops = &wlan_mon_drv_ops;
+ }
+ 
+diff --git a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_p2p.c b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_p2p.c
+index 4743ce81b..e3cd56d38 100644
+--- a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_p2p.c
++++ b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_p2p.c
+@@ -1517,3 +1517,256 @@ void wlan_hdd_set_mcc_latency(struct hdd_adapter *adapter, int set_value)
+ 		hdd_info("MCC is not active. Exit w/o setting latency");
+ 	}
+ }
++
++/* EXPERIMENT: send a raw management frame from the station vdev */
++static uint montx_wait = 500;
++module_param(montx_wait, uint, 0644);
++static bool montx_offchan = true;
++module_param(montx_offchan, bool, 0644);
++
++static int montx_inject_set(const char *val, const struct kernel_param *kp)
++{
++	struct cfg80211_mgmt_tx_params p = {0};
++	struct hdd_context *hdd_ctx;
++	struct hdd_adapter *adapter;
++	unsigned int freq;
++	int pos = 0, ret;
++	size_t hl;
++	u64 cookie = 0;
++	u8 *buf;
++
++	if (sscanf(val, "%u %n", &freq, &pos) != 1 || !pos)
++		return -EINVAL;
++	hl = strnlen(val + pos, 4002);
++	while (hl && val[pos + hl - 1] == '\n')
++		hl--;
++	if ((hl & 1) || hl < 48 || hl > 4000)
++		return -EINVAL;
++	hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
++	if (!hdd_ctx || wlan_hdd_validate_context(hdd_ctx))
++		return -ENODEV;
++	adapter = hdd_get_adapter(hdd_ctx, QDF_STA_MODE);
++	if (!adapter)
++		return -ENODEV;
++	buf = __kmalloc(hl / 2, GFP_KERNEL);
++	if (!buf)
++		return -ENOMEM;
++	if (hex2bin(buf, val + pos, hl / 2)) {
++		kfree(buf);
++		return -EINVAL;
++	}
++	p.chan = ieee80211_get_channel(hdd_ctx->wiphy, freq);
++	p.offchan = montx_offchan;
++	p.wait = montx_wait;
++	p.buf = buf;
++	p.len = hl / 2;
++	if (!p.chan)
++		ret = -EINVAL;
++	else if (cds_get_conparam() == QDF_GLOBAL_MONITOR_MODE)
++		ret = __wlan_hdd_mgmt_tx(hdd_ctx->wiphy, &adapter->wdev,
++					 p.chan, p.offchan, p.wait, p.buf,
++					 p.len, false, false, &cookie);
++	else
++		ret = wlan_hdd_mgmt_tx(hdd_ctx->wiphy, &adapter->wdev,
++				       &p, &cookie);
++	if (ret)
++		pr_info("montx: inject freq %u len %zu ret %d\n", freq, p.len, ret);
++	kfree(buf);
++	return ret;
++}
++
++static const struct kernel_param_ops montx_inject_ops = {
++	.set = montx_inject_set,
++};
++module_param_cb(montx_inject, &montx_inject_ops, NULL, 0200);
++
++/* EXPERIMENT: add a station vdev while in global monitor mode */
++static int montx_addsta_set(const char *val, const struct kernel_param *kp)
++{
++	struct hdd_context *hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
++	struct hdd_adapter *mon, *adapter;
++	u8 mac[QDF_MAC_ADDR_SIZE];
++	int ret;
++
++	if (!hdd_ctx || wlan_hdd_validate_context(hdd_ctx))
++		return -ENODEV;
++	if (cds_get_conparam() != QDF_GLOBAL_MONITOR_MODE)
++		return -EINVAL;
++	mon = hdd_get_adapter(hdd_ctx, QDF_MONITOR_MODE);
++	if (!mon)
++		return -ENODEV;
++	if (hdd_get_adapter(hdd_ctx, QDF_STA_MODE))
++		return -EEXIST;
++	qdf_mem_copy(mac, mon->mac_addr.bytes, sizeof(mac));
++	mac[4] ^= 0x80;
++	mac[5] ^= 0x01;
++	adapter = hdd_open_adapter(hdd_ctx, QDF_STA_MODE, "montx0", mac,
++				   NET_NAME_UNKNOWN, false);
++	if (!adapter) {
++		pr_info("montx: addsta open failed\n");
++		return -ENOSPC;
++	}
++	ret = hdd_start_adapter(adapter);
++	pr_info("montx: addsta start ret %d vdev %d\n", ret, adapter->vdev_id);
++	return ret;
++}
++
++static const struct kernel_param_ops montx_addsta_ops = {
++	.set = montx_addsta_set,
++};
++module_param_cb(montx_addsta, &montx_addsta_ops, NULL, 0200);
++
++static void montx_unmap_pools(void);
++
++static int montx_delsta_set(const char *val, const struct kernel_param *kp)
++{
++	struct hdd_context *hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
++	struct hdd_adapter *adapter;
++
++	if (!hdd_ctx || wlan_hdd_validate_context(hdd_ctx))
++		return -ENODEV;
++	if (cds_get_conparam() != QDF_GLOBAL_MONITOR_MODE)
++		return -EINVAL;
++	adapter = hdd_get_adapter(hdd_ctx, QDF_STA_MODE);
++	if (!adapter)
++		return -ENODEV;
++	montx_unmap_pools();
++	hdd_stop_adapter(hdd_ctx, adapter);
++	hdd_close_adapter(hdd_ctx, adapter, false);
++	pr_info("montx: delsta done\n");
++	return 0;
++}
++
++static const struct kernel_param_ops montx_delsta_ops = {
++	.set = montx_delsta_set,
++};
++module_param_cb(montx_delsta, &montx_delsta_ops, NULL, 0200);
++
++/* EXPERIMENT: send a raw (unaltered, unencrypted) 802.11 data frame */
++#include <cdp_txrx_cmn.h>
++static uint montx_data_vdev = 1;
++module_param(montx_data_vdev, uint, 0644);
++
++static unsigned long montx_pools;	/* vdevs we created a TX pool for */
++
++static void montx_unmap_pools(void)
++{
++	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
++	int i;
++
++	for (i = 0; i < 4; i++)
++		if (test_and_clear_bit(i, &montx_pools))
++			cdp_flow_pool_unmap(soc, OL_TXRX_PDEV_ID, i);
++}
++
++static int montx_data_set(const char *val, const struct kernel_param *kp)
++{
++	struct cdp_tx_exception_metadata meta = {0};
++	struct hdd_context *hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
++	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
++	struct hdd_adapter *adapter;
++	struct sk_buff *skb, *left;
++	size_t hl, len;
++
++	if (!hdd_ctx || !soc || wlan_hdd_validate_context(hdd_ctx))
++		return -ENODEV;
++	if (cds_get_conparam() != QDF_GLOBAL_MONITOR_MODE)
++		return -EINVAL;
++	adapter = hdd_get_adapter(hdd_ctx, QDF_STA_MODE);
++	if (!adapter)
++		return -ENODEV;
++	hl = strnlen(val, 3002);
++	while (hl && val[hl - 1] == '\n')
++		hl--;
++	len = hl / 2;
++	if ((hl & 1) || len < 32 || len > 1500)
++		return -EINVAL;
++	skb = __netdev_alloc_skb(adapter->dev, len + 256, GFP_KERNEL);
++	if (!skb)
++		return -ENOMEM;
++	skb_reserve(skb, 128);
++	if (hex2bin(skb_put(skb, len), val, len) ||
++	    (skb->data[0] & 0x0c) != 0x08) {	/* data frames only */
++		dev_kfree_skb_any(skb);
++		return -EINVAL;
++	}
++	meta.peer_id = HTT_INVALID_PEER;
++	meta.tid = HTT_INVALID_TID;
++	meta.tx_encap_type = htt_cmn_pkt_type_raw;
++	meta.sec_type = cdp_sec_type_none;
++	if (montx_data_vdev < 4 && !test_bit(montx_data_vdev, &montx_pools)) {
++		QDF_STATUS status;
++
++		status = cdp_flow_pool_map(soc, OL_TXRX_PDEV_ID,
++					   montx_data_vdev);
++		pr_info("montx: flow pool map vdev %u status %d\n",
++			montx_data_vdev, status);
++		if (status == QDF_STATUS_SUCCESS)
++			set_bit(montx_data_vdev, &montx_pools);
++	}
++	local_bh_disable();
++	left = cdp_tx_send_exc(soc, montx_data_vdev, skb, &meta);
++	local_bh_enable();
++	if (left) {
++		pr_info("montx: data rejected by datapath, vdev %u\n",
++			montx_data_vdev);
++		dev_kfree_skb_any(left);
++		return -EIO;
++	}
++	return 0;
++}
++
++static const struct kernel_param_ops montx_data_ops = {
++	.set = montx_data_set,
++};
++module_param_cb(montx_data, &montx_data_ops, NULL, 0200);
++
++/* EXPERIMENT (bridge): deliver a captured radiotap frame to wonder0's RX */
++static uint montx_rx_delivered;
++module_param(montx_rx_delivered, uint, 0444);
++
++static int montx_rx_set(const char *val, const struct kernel_param *kp)
++{
++	struct net_device *dev, *found = NULL;
++	struct sk_buff *skb;
++	size_t hl, len;
++	int ret = 0;
++
++	hl = strnlen(val, 4094);
++	while (hl && val[hl - 1] == '\n')
++		hl--;
++	len = hl / 2;
++	if ((hl & 1) || len < 32 || hl >= 4094)
++		return -EINVAL;
++	rtnl_lock();
++	for_each_netdev(&init_net, dev)
++		if (!strcmp(dev->name, "wonder0"))
++			found = dev;
++	if (!found || !netif_running(found)) {
++		ret = -ENETDOWN;
++		goto out;
++	}
++	skb = __netdev_alloc_skb(found, len, GFP_KERNEL);
++	if (!skb) {
++		ret = -ENOMEM;
++		goto out;
++	}
++	if (hex2bin(skb_put(skb, len), val, len)) {
++		dev_kfree_skb_any(skb);
++		ret = -EINVAL;
++		goto out;
++	}
++	skb_reset_mac_header(skb);
++	skb->pkt_type = PACKET_OTHERHOST;
++	skb->protocol = htons(ETH_P_802_2);
++	montx_rx_delivered++;
++	netif_rx_ni(skb);
++out:
++	rtnl_unlock();
++	return ret;
++}
++
++static const struct kernel_param_ops montx_rx_ops = {
++	.set = montx_rx_set,
++};
++module_param_cb(montx_rx, &montx_rx_ops, NULL, 0200);
+diff --git a/drivers/staging/qcacld-3.0/core/mac/src/pe/lim/lim_send_management_frames.c b/drivers/staging/qcacld-3.0/core/mac/src/pe/lim/lim_send_management_frames.c
+index 67e12248e..692ff5710 100644
+--- a/drivers/staging/qcacld-3.0/core/mac/src/pe/lim/lim_send_management_frames.c
++++ b/drivers/staging/qcacld-3.0/core/mac/src/pe/lim/lim_send_management_frames.c
+@@ -5707,6 +5707,7 @@ static void lim_tx_mgmt_frame(struct mac_context *mac_ctx, uint8_t vdev_id,
+ 
+ 	session = pe_find_session_by_vdev_id(mac_ctx, vdev_id);
+ 	if (!session) {
++		pr_info("montx: no PE session for vdev %u\n", vdev_id);
+ 		cds_packet_free((void *)packet);
+ 		pe_err("session not found for given vdev_id %d",
+ 		       vdev_id);
+@@ -5740,7 +5741,13 @@ static void lim_tx_mgmt_frame(struct mac_context *mac_ctx, uint8_t vdev_id,
+ 					 TXRX_FRM_802_11_MGMT, ANI_TXDIR_TODS,
+ 					 7, lim_tx_complete, frame,
+ 					 lim_auth_tx_complete_cnf,
+-					 0, vdev_id, false, 0, min_rid, 0);
++					 0, vdev_id, false,
++					 cds_get_conparam() == QDF_GLOBAL_MONITOR_MODE ?
++					 session->curr_op_freq : 0, min_rid, 0);
++	if (cds_get_conparam() == QDF_GLOBAL_MONITOR_MODE)
++		pr_info("montx: session freq %u fc 0x%02x\n", session->curr_op_freq, frame[0]);
++	if (cds_get_conparam() == QDF_GLOBAL_MONITOR_MODE)
++		pr_info("montx: to firmware, vdev %u status %d\n", vdev_id, qdf_status);
+ 	MTRACE(qdf_trace(QDF_MODULE_ID_PE, TRACE_CODE_TX_COMPLETE,
+ 		session->peSessionId, qdf_status));
+ 	if (!QDF_IS_STATUS_SUCCESS(qdf_status)) {
+diff --git a/drivers/staging/qcacld-3.0/core/wma/src/wma_mgmt.c b/drivers/staging/qcacld-3.0/core/wma/src/wma_mgmt.c
+index 3c7e6c910..046d0a126 100644
+--- a/drivers/staging/qcacld-3.0/core/wma/src/wma_mgmt.c
++++ b/drivers/staging/qcacld-3.0/core/wma/src/wma_mgmt.c
+@@ -2485,6 +2485,12 @@ wma_mgmt_pktdump_status_map(WMI_MGMT_TX_COMP_STATUS_TYPE status)
+  *
+  * Return: 0 for success or error code
+  */
++static unsigned int montx_ok, montx_fail;
++module_param(montx_ok, uint, 0644);
++module_param(montx_fail, uint, 0644);
++static bool montx_quiet;
++module_param(montx_quiet, bool, 0644);
++
+ static int wma_process_mgmt_tx_completion(tp_wma_handle wma_handle,
+ 					  uint32_t desc_id, uint32_t status)
+ {
+@@ -2513,6 +2519,13 @@ static int wma_process_mgmt_tx_completion(tp_wma_handle wma_handle,
+ 		return -EINVAL;
+ 	}
+ 
++	if (status)
++		montx_fail++;
++	else
++		montx_ok++;
++	if (!montx_quiet)
++		pr_info("montx: fw completion desc %u status %u\n", desc_id, status);
++
+ 	buf = mgmt_txrx_get_nbuf(pdev, desc_id);
+ 
+ 
+diff --git a/drivers/staging/qcacld-3.0/core/wma/src/wma_utils.c b/drivers/staging/qcacld-3.0/core/wma/src/wma_utils.c
+index 57d3d09ea..f6910efa3 100644
+--- a/drivers/staging/qcacld-3.0/core/wma/src/wma_utils.c
++++ b/drivers/staging/qcacld-3.0/core/wma/src/wma_utils.c
+@@ -4383,6 +4383,11 @@ wma_mlme_vdev_notify_down_complete(struct vdev_mlme_obj *vdev_mlme,
+ 		return QDF_STATUS_SUCCESS;
+ 	}
+ 
++	if (!resp) {
++		pr_info("montx: down_complete without response buffer\n");
++		return QDF_STATUS_SUCCESS;
++	}
++
+ 	wma = cds_get_context(QDF_MODULE_ID_WMA);
+ 	if (!wma) {
+ 		wma_err("wma handle is NULL");
