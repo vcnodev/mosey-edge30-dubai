@@ -54,6 +54,12 @@ static unsigned if_index(int ctl, const char *name) {
     return ioctl(ctl, SIOCGIFINDEX, &r) ? 0 : r.ifr_ifindex;
 }
 
+/* frames the kernel dropped because we read too slowly (reading resets the count) */
+static void count_drops(int fd, long *total) {
+    struct tpacket_stats s; socklen_t l = sizeof s;
+    if (!getsockopt(fd, SOL_PACKET, PACKET_STATISTICS, &s, &l)) *total += s.tp_drops;
+}
+
 static int param_write(const char *name, const char *s, int n) {
     char path[128]; snprintf(path, sizeof path, P "%s", name);
     int fd = open(path, O_WRONLY); if (fd < 0) return -errno;
@@ -87,6 +93,7 @@ int main(int argc, char **argv) {
     static unsigned char b[8192]; static char msg[8192];
     time_t end = time(NULL) + atoi(argv[1]), report = time(NULL) + 5;
     int last_tx_err = 0, last_rx_err = 0;
+    long drop_w = 0, drop_m = 0;
     while (!stop && time(NULL) < end) {
         struct pollfd p[2] = {{w, POLLIN, 0}, {m, POLLIN, 0}};
         poll(p, 2, 200);
@@ -142,6 +149,8 @@ int main(int argc, char **argv) {
         }
         if (time(NULL) >= report) {
             report += 5;
+            count_drops(w, &drop_w); count_drops(m, &drop_m);
+            printf("drops wonder0=%ld mon0=%ld\n", drop_w, drop_m);
             printf("tx ctl=%ld data=%ld err=%ld(%s) big=%ld | rx ctl=%ld data=%ld to_us=%ld err=%ld(%s) big=%ld senders=%d rebinds=%d max_tx=%d max_rx=%d\n",
                    st.tx_ctl, st.tx_data, st.tx_err, st.tx_err ? strerror(last_tx_err) : "-", st.tx_big,
                    st.rx_ctl, st.rx_data, st.rx_to_us, st.rx_err, st.rx_err ? strerror(last_rx_err) : "-", st.rx_big, npeers, rebinds, txmax, rxmax);

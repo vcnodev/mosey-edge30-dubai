@@ -35,7 +35,7 @@ for f in tools/radio_test/*.c tools/capture/*.c bridge/*.c; do
   $CC -static -O2 -o out/$(basename ${f%.c}) $f
 done
 adb shell mkdir -p /data/local/tmp/rt
-adb push out/. bridge/run_bridge.sh /data/local/tmp/rt/
+adb push out/. bridge/run_bridge.sh bridge/wifi_state.sh bridge/wifi_test.sh /data/local/tmp/rt/
 ```
 
 The scripts in `tools/*/run_*.sh` are the actual one-off experiments. They contain this phone's
@@ -275,31 +275,64 @@ Three details that mattered:
 
 ## Stage 8: Run it
 
-Turn **auto-connect off** for your Wi-Fi network, push your built driver as
-`/data/local/tmp/rt/wlan_montx.ko`, unlock the phone, then *(root)*:
+### Check the Wi-Fi handling first
+
+The bridge needs `wlan0` enabled but not connected. `wifi_state.sh` does that with a temporary
+auto-join restriction (`cmd wifi start-restricting-auto-join-to-subscription-id`, with an id that
+matches nothing). It changes no saved network. Turning Wi-Fi off and on clears it, so it is applied
+after every driver reload. Connected to your network with auto-connect on, run *(root)*:
 
 ```bash
-sh /data/local/tmp/rt/run_bridge.sh 300 send      # this phone -> iPhone
-sh /data/local/tmp/rt/run_bridge.sh 300 receive   # iPhone -> this phone
+sh /data/local/tmp/rt/wifi_test.sh      # no patched driver needed; offline for a few minutes
 ```
 
-The script loads the patched driver, runs the bridge, and restores the stock driver at the end.
-The number is the longest it will run. It stops sooner:
+Check: it ends with `ALL PASSED`. This was tested on Android 16 only.
+
+### Run
+
+Push your built driver as `/data/local/tmp/rt/wlan_montx.ko`, unlock the phone, then *(root)*:
+
+```bash
+sh /data/local/tmp/rt/run_bridge.sh 900 send      # this phone -> iPhone
+sh /data/local/tmp/rt/run_bridge.sh 900 receive   # iPhone -> this phone
+sh /data/local/tmp/rt/run_bridge.sh recover       # clean up after a run that was killed
+```
+
+The script loads the patched driver, runs the bridge, then restores the stock driver and Wi-Fi.
+The number is how long it waits for a transfer; one already running is not cut off (hard cap 30
+minutes more). It stops:
 
 - a few seconds after Mosey logs the end of a transfer (also after a failed or declined one);
-- if `system_server`'s Java heap passes 250,000 KB, or its `ENOBUFS` errors pile up;
+- at the time limit if no transfer has started;
+- if `wlan0` connects, `system_server`'s Java heap passes 250,000 KB or its `ENOBUFS` errors pile
+  up;
 - if you create the file `/data/local/tmp/rt/stop`.
+
+Only one run at a time is allowed.
 
 Adapt these for your device before running:
 
-- `input tap` coordinates for the Quick Share **Send** and **Receive** tabs.
+- `input tap` coordinates for the Quick Share **Send** and **Receive** tabs. Check that the right
+  tab opened.
 - `FREQ=5745`: the channel Mosey picks depends on your country.
 - The `WCNSS_qcom_cfg.ini` paths.
 - The heap limit: compare with `dumpsys meminfo system_server` on your idle phone.
 
-It saves screenshots, a capture of `mosey0`, the system log (`session.log`) and a list of every
-closed network connection (`destroyed.log`) in `/data/local/tmp/rt`. **These contain personal
-data**; delete them afterwards and never publish them unedited.
+It saves screenshots, packet headers of the AirDrop connection (`tcp8770.pcap`, needs the phone's
+`tcpdump`), the system log (`session.log`) and a list of every closed network connection
+(`destroyed.log`) in `/data/local/tmp/rt`. **These contain personal data**; delete them afterwards
+and never publish them unedited.
+
+To see why a send is slow:
+
+```bash
+adb shell su -c "'cat /data/local/tmp/rt/tcp8770.pcap'" > send.pcap
+python3 tools/capture/tcp_stats.py send.pcap      # speed, resends, round trip, stalls
+```
+
+`bridge.log` also counts frames the phone dropped before the bridge read them.
+`tools/radio_test/run_txbench.sh` measures the transmit path alone with broadcast frames (push it,
+and `txbench`, to the same folder).
 
 ## If it goes wrong
 
@@ -308,7 +341,9 @@ data**; delete them afterwards and never publish them unedited.
 | Phone rebooted | Read `/sys/fs/pstore/` and `/data/system/dropbox/` |
 | Android restarted, kernel did not | `system_server_crash` entries in dropbox; run `bridge/idle_test.sh` |
 | Run ends with `ABORT` | Something is flooding the system; `destroyed.log` shows which sockets |
-| Wi-Fi stays off afterwards | `svc wifi enable`, or reboot |
+| Wi-Fi stays off or will not connect afterwards | `run_bridge.sh recover`, or reboot |
+| Several entries for one iPhone | Stale entries: end the `com.google.android.gms.ui` process (the script does this) |
+| "Sharing is in progress" with nothing running | A cut-off transfer; reboot |
 | Peers appear, nothing is sent | Bridge not re-bound to the new `wonder0` |
 | Monitor channel set fails | Use `montx_monchan`, not `iw` or `nl80211` |
 
