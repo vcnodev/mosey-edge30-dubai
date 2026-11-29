@@ -35,7 +35,7 @@ for f in tools/radio_test/*.c tools/capture/*.c bridge/*.c; do
   $CC -static -O2 -o out/$(basename ${f%.c}) $f
 done
 adb shell mkdir -p /data/local/tmp/rt
-adb push out/. bridge/run_bridge.sh bridge/wifi_state.sh bridge/wifi_test.sh /data/local/tmp/rt/
+adb push out/. bridge/run_bridge.sh bridge/wifi_state.sh bridge/qs.sh bridge/wifi_test.sh /data/local/tmp/rt/
 ```
 
 The scripts in `tools/*/run_*.sh` are the actual one-off experiments. They contain this phone's
@@ -318,12 +318,13 @@ Adapt these for your device before running:
 - The `WCNSS_qcom_cfg.ini` paths.
 - The heap limit: compare with `dumpsys meminfo system_server` on your idle phone.
 
-It saves screenshots, packet headers of the AirDrop connection (`tcp8770.pcap`, needs the phone's
-`tcpdump`), the system log (`session.log`) and a list of every closed network connection
-(`destroyed.log`) in `/data/local/tmp/rt`. **These contain personal data**; delete them afterwards
-and never publish them unedited.
+By default it keeps only counters and status in its logs. To diagnose a problem, create the file
+`/data/local/tmp/rt/debug` first. It then also saves screenshots, packet headers of the AirDrop
+connection (`tcp8770.pcap`, needs the phone's `tcpdump`), the system log (`session.log`) and a list
+of every closed network connection (`destroyed.log`). **These contain personal data**; delete them
+afterwards and never publish them unedited.
 
-To see why a send is slow:
+To see why a send is slow (with `debug` on):
 
 ```bash
 adb shell su -c "'cat /data/local/tmp/rt/tcp8770.pcap'" > send.pcap
@@ -333,6 +334,40 @@ python3 tools/capture/tcp_stats.py send.pcap      # speed, resends, round trip, 
 `bridge.log` also counts frames the phone dropped before the bridge read them.
 `tools/radio_test/run_txbench.sh` measures the transmit path alone with broadcast frames (push it,
 and `txbench`, to the same folder).
+
+## Stage 9: Package it as a Magisk module
+
+Do this only after stage 8 works. You need:
+
+- a Mosey module folder you obtained yourself (stage 6), with `system/` and `sepolicy.rule`;
+- `driver/wlan_tx/out/wlan_montx.ko` and `driver/wonder_module/out/wonder_mosey.ko`;
+- the exact kernel the driver was built for, recorded from the phone.
+
+```bash
+adb shell cat /proc/version > device/proc_version.txt
+CC=$NDK/toolchains/llvm/prebuilt/<host>/bin/aarch64-linux-android34-clang \
+  bash module/package.sh <base-module-folder>        # -> module/mosey-edge30-v5.0.zip
+```
+
+Install the zip in the Magisk app and reboot. **Do not publish the zip.** The module refuses to
+install or start on a kernel whose `/proc/version` differs.
+
+The file lists in `package.sh` and `customize.sh` match the module folder used on this phone
+(Mosey app under `system/product`, daemon under `system/vendor`); another base may need changes.
+Change `FREQ`, the `WCNSS_qcom_cfg.ini` paths and the module ID as in stage 8.
+
+| Part | Job |
+|---|---|
+| `bridge/watcher.sh` | Starts a session while Quick Share is in front, ends it after you leave |
+| `module/action.sh` | Switches the watcher off and on |
+| `module/service.sh` | At boot: restores settings left by an interrupted session, starts the watcher |
+
+Session logs are in `/data/adb/mosey/bridge`. Screenshots, captures and system logs are only kept
+if you create a file named `debug` there.
+
+One trap if you change these scripts: Android's services cannot write to files under `/data/adb`,
+so `svc`, `cmd`, `am` and `settings` fail with "Failed transaction" if their output is redirected
+there. Send output through a pipe.
 
 ## If it goes wrong
 

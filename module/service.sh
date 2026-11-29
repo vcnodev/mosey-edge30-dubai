@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Late-boot launcher for mosey_server (v4.7 - Edge 30)
+# Late-boot launcher for mosey_server (Edge 30)
 #
 # This script deliberately does NOT touch Google Play Services or phenotype.db,
 # and does NOT start ExternalSharingService: it is a bound service that GMS
@@ -26,7 +26,7 @@ run() {
   return "$rc"
 }
 
-log "service.sh start (v4.7)"
+log "service.sh start (v5.0)"
 
 i=0
 while [ "$(getprop sys.boot_completed)" != "1" ] && [ "$i" -lt 180 ]; do
@@ -34,6 +34,27 @@ while [ "$(getprop sys.boot_completed)" != "1" ] && [ "$i" -lt 180 ]; do
   sleep 1
 done
 log "boot_completed=$(getprop sys.boot_completed) after ${i}s"
+
+# A session cut short by a crash or reboot leaves settings changed: put them back.
+W=/data/adb/mosey/bridge
+rm -f $W/run.pid $W/stop
+if [ -f $W/wifi.state ] || [ -f $W/screen.state ]; then
+  log "restoring settings left by an interrupted session"
+  # captured, not redirected: see run() above
+  out=$(PATH=/system/bin:/system/xbin:/vendor/bin:$PATH /system/bin/sh -c \
+    "D=$W; . $MODDIR/bridge/wifi_state.sh; screen_release; wifi_release" 2>&1)
+  log "restore: $out"
+fi
+
+# Watch for Quick Share, unless switched off with the Action button.
+mkdir -p $W && chmod 0700 /data/adb/mosey $W
+rm -f $W/watcher.pid $W/leave $W/ending
+if [ ! -f $W/off ]; then
+  . $MODDIR/bridge/qs.sh
+  (export WORK=$W PATH=/system/bin:/system/xbin:/vendor/bin:$PATH; unset ASH_STANDALONE
+   detach $W/watcher.log "/system/bin/sh $MODDIR/bridge/watcher.sh")
+  log "watching for Quick Share"
+fi
 
 # Use the bundled priv-app build, not an update installed over it.
 if pm path "$PKG" 2>/dev/null | grep -q "^package:/data/app/"; then
@@ -59,7 +80,7 @@ if is_stopped; then
   is_stopped && log "ERROR: $PKG still stopped"
 fi
 
-# Virtual wonder PHY. Note: it has no radio behind it (TX is discarded).
+# Virtual wonder PHY. It has no radio: during a session bridge/mosey_bridge carries its frames.
 if ! grep -q '^wonder_mosey ' /proc/modules; then
   KO="$MODDIR/system/vendor/lib/modules/wonder_mosey.ko"
   if insmod "$KO" 2>>"$LOGFILE"; then

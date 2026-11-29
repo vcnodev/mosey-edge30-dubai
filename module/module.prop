@@ -1,6 +1,6 @@
 id=mosey-edge30
-name=Mosey Extended (Motorola Edge 30)
-version=v4.7
-versionCode=470
-author=thelok1s & Antigravity
-description=Mosey daemon and virtual wonder PHY for Motorola Edge 30. Experimental: the virtual PHY has no radio, so AirDrop transfer does not work yet.
+name=AirDrop for Quick Share (Motorola Edge 30)
+version=v5.0
+versionCode=500
+author=vcnodev; based on mosey-extended by thelok1s
+description=Experimental. Open Quick Share to share with an iPhone or Mac; Wi-Fi disconnects until you leave. Action switches this on or off. For one exact kernel build.

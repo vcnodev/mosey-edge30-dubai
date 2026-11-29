@@ -27,7 +27,19 @@ cause is unknown. Measured on the successful 24 MB send: 4.1% of TCP segments re
 round trip 36 ms, no frames dropped on the phone. Broadcast frames through the same transmit path
 reach about 550 KB/s.
 
-It only works while `bridge/run_bridge.sh` is running. Nothing is packaged for normal use.
+### As a Magisk module
+
+On 29 November a send and a receive both worked with no computer attached, using the module (their
+sizes and speeds were not logged). With it:
+
+- Opening Quick Share starts a session: Wi-Fi disconnects, and after about **50 s** a notification
+  says the phone is ready for Apple devices.
+- Leaving Quick Share ends it: Wi-Fi is back after a 60 s grace period plus about 45 s. A running
+  transfer is not cut off.
+- The Magisk **Action** button switches this off and on. It is on by default.
+
+The repo holds the module's scripts only. You build the zip yourself (stage 9 of
+[`REPRODUCING.md`](REPRODUCING.md)); it contains Google's and your vendor's binaries.
 
 ## Tested environment
 
@@ -63,9 +75,9 @@ blocks auto-join by itself, then restores Wi-Fi as it was. You lose Wi-Fi intern
 | [`REPRODUCING.md`](REPRODUCING.md) | **How this was done, step by step, for trying other devices** |
 | `driver/wlan_tx/` | Build environment and patch scripts for `wlan.ko` |
 | `driver/wonder_module/` | Virtual PHY source, build script and lifecycle test |
-| `bridge/` | Userspace bridge, run script, Wi-Fi handling and their tests |
+| `bridge/` | Userspace bridge, run script, Quick Share watcher, Wi-Fi handling and tests |
 | `tools/` | Radio test and capture tools, symbol extraction |
-| `module/` | The `service.sh` and `sepolicy.rule` used on this phone |
+| `module/` | Magisk module scripts and `package.sh` to assemble the zip |
 
 ## Not included
 
@@ -84,6 +96,11 @@ without any radio. **Update if you copied an earlier version.**
 ## Known issues
 
 - Sending is slow, and one large send failed (see Status).
+- With the module on, **Wi-Fi drops every time Quick Share is opened**, also for sharing with
+  Android devices. Switch it off with the Action button first.
+- Starting takes about 50 s, mostly fixed pauses in the script that have not been tuned.
+- The module checks the screen every 3 s; its battery cost has not been measured. Sharing started
+  from another app's share sheet has not been tried.
 - If a run is killed outright or the phone reboots mid-run, "Wi-Fi scanning always available"
   stays off until you run `run_bridge.sh recover` or complete another run.
 - A transfer cut off mid-way can leave Quick Share saying "Sharing is in progress". A reboot

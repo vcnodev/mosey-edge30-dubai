@@ -30,6 +30,27 @@ wifi_hold() {
   return 1
 }
 
+# Without a computer nothing keeps the phone awake. Hold a wake lock, and make sure the
+# screen stays on for at least 10 minutes; the old timeout is put back afterwards.
+screen_hold() {
+  echo airdrop_bridge > /sys/power/wake_lock 2>/dev/null
+  t=$(settings get system screen_off_timeout)
+  [ -f ${WSTATE%/*}/screen.state ] && return
+  if [ "$t" -lt 600000 ] 2>/dev/null; then
+    echo $t > ${WSTATE%/*}/screen.state
+    settings put system screen_off_timeout 600000
+  fi
+}
+
+screen_release() {
+  if [ -f ${WSTATE%/*}/screen.state ]; then
+    # keep the saved value if it could not be put back, to try again later
+    settings put system screen_off_timeout $(cat ${WSTATE%/*}/screen.state) &&
+      rm -f ${WSTATE%/*}/screen.state
+  fi
+  echo airdrop_bridge > /sys/power/wake_unlock 2>/dev/null
+}
+
 wifi_release() {
   cmd wifi stop-restricting-auto-join-to-subscription-id >/dev/null 2>&1
   [ -f $WSTATE ] || return 0
