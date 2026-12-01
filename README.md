@@ -34,7 +34,8 @@ start-up was made faster (sizes and speeds were not logged). With it:
 
 - Opening Quick Share starts a session: Wi-Fi disconnects, and after about **7 s** (up to about
   12 s) a notification says the phone is ready for Apple devices.
-- Leaving Quick Share ends it: Wi-Fi is back after a 60 s grace period plus about 9 s. A running
+- Leaving Quick Share ends it: Wi-Fi is back after a 60 s grace period plus about 9 s (28 s once, when the phone was slow to
+  rejoin the router). A running
   transfer is not cut off.
 - The Magisk **Action** button switches this off and on. It is on by default.
 
