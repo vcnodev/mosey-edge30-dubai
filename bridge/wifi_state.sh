@@ -7,6 +7,25 @@
 WSTATE=${D:-/data/local/tmp/rt}/wifi.state
 HOLD_ID=99999
 
+# wait until the command in $2 succeeds, for at most $1 seconds
+await() {
+  tries=$(($1 * 5))
+  until eval "$2" >/dev/null 2>&1; do
+    tries=$((tries - 1)); [ $tries -gt 0 ] || return 1
+    sleep 0.2
+  done
+}
+# Off: no client manager left and the interface down. With "scanning always available" on,
+# the interface stays up while Wi-Fi is off, so disable that before waiting for this.
+wifi_off() {
+  ! cmd wifi status 2>/dev/null | grep -q ClientModeManager &&
+    ! ip link show wlan0 2>/dev/null | grep -qE '[<,]UP[,>]'
+}
+wifi_up() {
+  ip link show wlan0 2>/dev/null | grep -qE '[<,]UP[,>]' &&
+    cmd wifi status 2>/dev/null | grep -q ROLE_CLIENT_PRIMARY
+}
+
 wifi_connected() { [ -n "$(ip -4 -o addr show wlan0 2>/dev/null)" ]; }
 wifi_held() { [ "$(dumpsys wifi 2>/dev/null | grep -c "^mSubscriptionId=$HOLD_ID\$")" -gt 0 ]; }
 
@@ -23,8 +42,7 @@ wifi_hold() {
   n=0
   while [ $n -lt 5 ]; do
     cmd wifi start-restricting-auto-join-to-subscription-id $HOLD_ID >/dev/null 2>&1
-    sleep 2
-    wifi_held && ! wifi_connected && return 0
+    await 2 'wifi_held && ! wifi_connected' && return 0
     n=$((n+1))
   done
   return 1

@@ -29,12 +29,12 @@ reach about 550 KB/s.
 
 ### As a Magisk module
 
-On 29 November a send and a receive both worked with no computer attached, using the module (their
-sizes and speeds were not logged). With it:
+A send and a receive both worked with no computer attached, using the module, including after the
+start-up was made faster (sizes and speeds were not logged). With it:
 
-- Opening Quick Share starts a session: Wi-Fi disconnects, and after about **50 s** a notification
-  says the phone is ready for Apple devices.
-- Leaving Quick Share ends it: Wi-Fi is back after a 60 s grace period plus about 45 s. A running
+- Opening Quick Share starts a session: Wi-Fi disconnects, and after about **7 s** (up to about
+  12 s) a notification says the phone is ready for Apple devices.
+- Leaving Quick Share ends it: Wi-Fi is back after a 60 s grace period plus about 9 s. A running
   transfer is not cut off.
 - The Magisk **Action** button switches this off and on. It is on by default.
 
@@ -98,7 +98,6 @@ without any radio. **Update if you copied an earlier version.**
 - Sending is slow, and one large send failed (see Status).
 - With the module on, **Wi-Fi drops every time Quick Share is opened**, also for sharing with
   Android devices. Switch it off with the Action button first.
-- Starting takes about 50 s, mostly fixed pauses in the script that have not been tuned.
 - The module checks the screen every 3 s; its battery cost has not been measured. Sharing started
   from another app's share sheet has not been tried.
 - If a run is killed outright or the phone reboots mid-run, "Wi-Fi scanning always available"

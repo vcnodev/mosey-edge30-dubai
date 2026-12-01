@@ -26,5 +26,5 @@ if ! running $WORK/watcher.pid watcher.sh; then
   exit 1
 fi
 echo "Automatic Apple sharing is now ON."
-echo "Open Quick Share: Wi-Fi disconnects, and after about 40 seconds"
+echo "Open Quick Share: Wi-Fi disconnects, and after about 10 seconds"
 echo "Apple devices can see this phone. Leave Quick Share to reconnect."

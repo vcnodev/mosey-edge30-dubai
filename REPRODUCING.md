@@ -356,6 +356,12 @@ The file lists in `package.sh` and `customize.sh` match the module folder used o
 (Mosey app under `system/product`, daemon under `system/vendor`); another base may need changes.
 Change `FREQ`, the `WCNSS_qcom_cfg.ini` paths and the module ID as in stage 8.
 
+The session script waits for each step instead of pausing for a fixed time (start about 7 s,
+restore about 9 s). The signals it waits for were found on this phone and may differ on yours.
+Measure them (`wifi_off`, `wifi_up` and the `/dev/wlan` check in `wifi_state.sh` and `load()`)
+before trusting them: moving on too early inside a driver can panic the phone. Run several start
+and stop cycles in a row and check the kernel log after each.
+
 | Part | Job |
 |---|---|
 | `bridge/watcher.sh` | Starts a session while Quick Share is in front, ends it after you leave |

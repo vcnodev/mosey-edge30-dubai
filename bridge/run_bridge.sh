@@ -23,14 +23,34 @@ SVC=com.google.android.mosey/.ExternalSharingService
 . $B/qs.sh || exit 1
 # the only feedback there is without a computer. Posted as the shell user (2000).
 notify() { echo "notify: $1"; su 2000 -c "cmd notification post -t 'AirDrop bridge' airdrop_bridge '$1'" >/dev/null 2>&1; }
-load() { svc wifi disable; sleep 4; ip link set wlan0 down; rmmod wlan; echo "rmmod wlan rc=$?"; sleep 2; insmod $1; r=$?; echo "insmod wlan rc=$r"; sleep 5; svc wifi enable; [ "$2" = hold ] && [ $r = 0 ] && wifi_hold; sleep 20; return $r; }
+# Swap the Wi-Fi driver: load <module> [hold]. Each step waits for the thing it needs; the
+# two short settles give the driver time to finish work it does not report.
+load() {
+  cmd wifi set-scan-always-available disabled >/dev/null 2>&1
+  svc wifi disable
+  await 15 wifi_off || echo "wifi did not report off"
+  sleep 1
+  ip link set wlan0 down 2>/dev/null
+  rmmod wlan; echo "rmmod wlan rc=$?"
+  insmod $1; r=$?; echo "insmod wlan rc=$r"
+  await 10 '[ -e /dev/wlan ]'
+  svc wifi enable
+  [ "$2" = hold ] && [ $r = 0 ] && wifi_hold
+  await 20 wifi_up || { echo "wlan0 did not come up"; r=1; }
+  sleep 2
+  return $r
+}
 wonder() { # reload the dummy PHY with a given MAC and restart the daemon
-  kill $(pidof mosey_server) 2>/dev/null; sleep 2
-  kill -9 $(pidof mosey_server) 2>/dev/null   # one that ignored the request
+  kill $(pidof mosey_server) 2>/dev/null
+  await 2 '! pidof mosey_server' || kill -9 $(pidof mosey_server) 2>/dev/null   # ignored the request
+  await 2 '! pidof mosey_server'
   rmmod wonder_mosey; echo "rmmod wonder rc=$?"
-  insmod $WKO $1; echo "insmod wonder rc=$?"; sleep 2
+  insmod $WKO $1; echo "insmod wonder rc=$?"
+  await 5 '[ -e /sys/class/net/wonder0 ]'
   /vendor/bin/mosey_server > $D/server.log 2>&1 &
-  sleep 3; echo "mosey_server pid=$(pidof mosey_server)"
+  sleep 0.5
+  await 5 'service check com.google.pixel.moseyservice.IMoseyService/default | grep -q ": found"'
+  echo "mosey_server pid=$(pidof mosey_server)"
 }
 # Quick Share's screen process keeps one list entry per bridge session; ending it clears
 # them. It restarts when Quick Share is next opened.
@@ -39,19 +59,27 @@ restore() {
   # let the restore finish. Not trap '': programs started from here would inherit the
   # ignored signals, and mosey_server could then not be stopped.
   trap : INT TERM HUP
+  R0=$(now)
   touch $D/ending
   am stop-service -n $SVC >/dev/null 2>&1; am force-stop com.google.android.mosey; pm unstop --user 0 com.google.android.mosey >/dev/null
   # in auto mode the user may still be looking at the result
   { [ $MODE = auto ] && in_quick_share; } || close_share_ui
-  kill $BR $SSPID $TCPD 2>/dev/null; $B/monif del mon0 >/dev/null 2>&1; sleep 2
+  kill $BR $SSPID $TCPD 2>/dev/null
+  await 2 '! pidof mosey_bridge'
+  $B/monif del mon0 >/dev/null 2>&1
+  await 3 '[ ! -e /sys/class/net/mon0 ]'
   for f in $INIS; do umount $f 2>/dev/null; done
   load /vendor/lib/modules/wlan.ko; stock=$?; wonder ""; wifi_release; screen_release; rm -f $PIDF
   if [ -n "$QUIET" ]; then :
   elif [ $stock = 0 ]; then notify "${REASON:-Stopped}. Wi-Fi restored."
   else notify "The normal Wi-Fi driver did not load. Reboot the phone."; fi
   rm -f $D/ending $D/leave
+  echo "restored in $(since $R0) s"
   echo restored
 }
+# seconds since boot, and seconds elapsed since such a value
+now() { cut -d' ' -f1 /proc/uptime; }
+since() { echo "$(now) $1" | awk '{printf "%.1f", $1 - $2}'; }
 # one run at a time: two of them would reload the driver under each other
 PIDF=$D/run.pid
 OTHER=$(cat $PIDF 2>/dev/null)
@@ -74,7 +102,8 @@ trap restore EXIT
 trap 'exit 1' INT TERM HUP
 # a killed run leaves its helpers behind; the exit trap then does the rest
 [ "$1" = recover ] && { pkill -x mosey_bridge; pkill -x ss; pkill -x tcpdump; REASON=Recovered; exit 0; }
-notify "Starting. Wi-Fi will disconnect; wait for the Ready message (about 40 s)."
+T0=$(now)
+notify "Starting. Wi-Fi will disconnect; wait for the Ready message."
 REASON="Could not start"
 screen_hold
 # health of system_server, which ran out of heap after one long session
@@ -89,14 +118,14 @@ for f in $INIS; do
 done
 am force-stop com.google.android.mosey; pm unstop --user 0 com.google.android.mosey >/dev/null
 load $B/wlan_montx.ko hold || { REASON="The patched Wi-Fi driver did not load"; exit 1; }
-cmd wifi set-scan-always-available disabled >/dev/null 2>&1
 wifi_hold || { echo "cannot keep wlan0 unconnected, aborting"; REASON="Could not disconnect Wi-Fi"; exit 1; }
 MAC=$(cat /sys/class/net/wlan0/address)
 wonder "mac_addr=$MAC"
 [ "$(cat /sys/class/net/wonder0/address)" = "$MAC" ] && echo "wonder0 MAC matches wlan0" || echo "wonder0 MAC DIFFERS"
 echo Y > $S/montx_offchan; echo 500 > $S/montx_wait; echo Y > $S/montx_quiet
-$B/monif add mon0; ip link set mon0 up
-echo $FREQ > $S/montx_monchan || { REASON="Could not set the radio channel"; exit 1; }
+await 5 "$B/monif add mon0" || { REASON="Could not create the monitor interface"; exit 1; }
+ip link set mon0 up
+await 5 "echo $FREQ > $S/montx_monchan" || { REASON="Could not set the radio channel"; exit 1; }
 echo "set channel ok"
 logcat -c
 if [ $DEBUG ]; then ss -E -t -u -n -e > $D/destroyed.log 2>/dev/null & SSPID=$!; fi
@@ -105,14 +134,14 @@ if [ $MODE != auto ]; then
   am start -n com.google.android.gms/.nearby.sharing.main.MainActivity >/dev/null 2>&1; sleep 4
 fi
 am start-service -n $SVC -a com.google.android.nearby.SHARING_PROVIDER >/dev/null
-sleep 3
-case $MODE in send) input tap 814 2230 ;; receive) input tap 265 2230 ;; esac
+case $MODE in send) sleep 3; input tap 814 2230 ;; receive) sleep 3; input tap 265 2230 ;; esac
 # the bridge must outlive the loop below; restore kills it
 $B/mosey_bridge $((MAX+120)) $FREQ > $D/bridge.log 2>&1 &
 BR=$!
 # headers only. All interfaces, because mosey0 is replaced during a session
 if [ $DEBUG ]; then tcpdump -i any -s 128 -U -w $D/tcp8770.pcap 'tcp port 8770' > $D/tcpdump.log 2>&1 & TCPD=$!; fi
-sleep 1; echo "wonder0 ifindex at bridge start=$(cat /sys/class/net/wonder0/ifindex 2>/dev/null)"
+echo "ready in $(since $T0) s"
+echo "wonder0 ifindex at bridge start=$(cat /sys/class/net/wonder0/ifindex 2>/dev/null)"
 ok0=$(cat $S/montx_ok); bad0=$(cat $S/montx_fail)
 t=0
 echo "health at start: system_server=$(pidof system_server) javaheap_kb=$(heap)"
