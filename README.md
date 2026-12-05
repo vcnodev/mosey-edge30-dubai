@@ -39,8 +39,22 @@ start-up was made faster (sizes and speeds were not logged). With it:
   transfer is not cut off.
 - The Magisk **Action** button switches this off and on. It is on by default.
 
-The repo holds the module's scripts only. You build the zip yourself (stage 9 of
-[`REPRODUCING.md`](REPRODUCING.md)); it contains Google's and your vendor's binaries.
+**Download:** [`mosey-edge30-v5.0-addon.zip`](https://github.com/vcnodev/mosey-edge30-dubai/releases/latest)
+from the Releases page (5.7 MB). It holds only this project's files: the scripts, the patched Wi-Fi
+driver and the bridge. It is not installable by itself, because the Google Mosey app and the vendor
+daemon are not redistributed here. Merge it with a Mosey module you obtained yourself (stage 6 of
+[`REPRODUCING.md`](REPRODUCING.md)):
+
+```bash
+bash module/assemble.sh <your-mosey-module-folder> mosey-edge30-v5.0-addon.zip
+```
+
+That writes a flashable `mosey-edge30-v5.0.zip`. Install it in the Magisk app and reboot. Keep it
+to yourself: it contains Google's and your vendor's binaries.
+
+The driver in the add-on is built for **one exact kernel**, `5.4.302-moto-g678598486e6a` (Edge 30,
+PixelOS Android 16). The installer refuses any other kernel. For another kernel or phone you
+rebuild the driver (stages 1–5) and package it with `module/package.sh` (stage 9).
 
 ## Tested environment
 
@@ -78,7 +92,7 @@ blocks auto-join by itself, then restores Wi-Fi as it was. You lose Wi-Fi intern
 | `driver/wonder_module/` | Virtual PHY source, build script and lifecycle test |
 | `bridge/` | Userspace bridge, run script, Quick Share watcher, Wi-Fi handling and tests |
 | `tools/` | Radio test and capture tools, symbol extraction |
-| `module/` | Magisk module scripts and `package.sh` to assemble the zip |
+| `module/` | Magisk module scripts, `assemble.sh` (merge the release add-on with your Mosey module) and `package.sh` (build from source) |
 
 ## Not included
 

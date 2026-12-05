@@ -337,6 +337,10 @@ and `txbench`, to the same folder).
 
 ## Stage 9: Package it as a Magisk module
 
+For the exact kernel the release was built for you can skip this stage: download the add-on zip
+from Releases and run `bash module/assemble.sh <base-module-folder> <addon.zip>`. The rest of this
+stage builds the zip from your own driver.
+
 Do this only after stage 8 works. You need:
 
 - a Mosey module folder you obtained yourself (stage 6), with `system/` and `sepolicy.rule`;

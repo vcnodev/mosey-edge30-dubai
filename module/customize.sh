@@ -2,6 +2,9 @@
 [ "$(cat /proc/version)" = "$(cat $MODPATH/bridge/kernel.txt)" ] ||
   abort "! This build is for another kernel. Rebuild the Wi-Fi driver for yours."
 
+[ -f $MODPATH/system/vendor/bin/mosey_server ] ||
+  abort "! Not a complete module. Build it with module/assemble.sh from your own Mosey module."
+
 V=$MODPATH/system/vendor
 set_perm_recursive $V 0 0 0755 0644 u:object_r:vendor_file:s0
 set_perm_recursive $V/etc 0 2000 0755 0644 u:object_r:vendor_configs_file:s0
